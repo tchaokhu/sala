@@ -12,9 +12,11 @@
 // component must not import it — `getRentalStatus` is for Server Components.
 
 import { createClient } from './supabase-server'
-import { decodeCursor, encodeCursor } from './cursor'
+import { decodeCursor, keysetAfter, pageCursor, resolveSort, type ResolvedSort } from './cursor'
 import { addMonthsIso, daysBetween, todayBangkok } from './dates'
-import { keysetFilter } from './properties'
+import type { SortState } from './list-sort'
+import { propertyIdsMatching } from './properties'
+import { ilikeAny, SEARCH_ID_LIMIT } from './search'
 import type { PaymentDirection, PaymentMethod, PaymentType, RentalStatus } from '@/types'
 
 export const EXPIRING_SOON_DAYS = 30
@@ -44,6 +46,16 @@ export function getRentalStatus(
 // ─── Reads ───────────────────────────────────────────────────────────────────
 
 export const RENTALS_PAGE_SIZE = 25
+
+/** The list's sortable headers. Term sorts by the end date — when a tenancy
+ *  runs out is what the column is scanned for. Property is an embed and State
+ *  is derived, so neither sorts. */
+export const RENTAL_SORT_COLUMNS: Record<string, string> = {
+  tenant: 'tenant_name_snapshot',
+  term: 'end_date',
+  rent: 'monthly_rent',
+}
+export const RENTAL_SORT_KEYS = Object.keys(RENTAL_SORT_COLUMNS)
 
 /** The chips above the list, each a filter. The same buckets as
  *  `org_rental_counts`, so a chip's number and the rows under it agree. */
@@ -126,14 +138,22 @@ export async function listRentals(
   orgId: string,
   opts: {
     filter?: RentalFilter | null
+    /** A searchTerm(); matches the Tenant's name or the Property's title or
+     *  room number. */
+    search?: string
+    sort?: SortState | null
     cursor?: string | null
     limit?: number
     today?: string
   } = {},
 ): Promise<RentalPage> {
   const limit = opts.limit ?? RENTALS_PAGE_SIZE
-  const after = decodeCursor(opts.cursor)
+  const by = resolveSort(RENTAL_SORT_COLUMNS, opts.sort)
+  const after = decodeCursor(opts.cursor, by.token)
   const today = opts.today ?? todayBangkok()
+  // A second round-trip only when there is a search, and it is what the main
+  // query filters by.
+  const propertyIds = opts.search ? await propertyIdsMatching(orgId, opts.search) : []
   const supabase = await createClient()
 
   let query = supabase
@@ -148,8 +168,8 @@ export async function listRentals(
     // know; `no_contract` below keeps only the parents it leaves empty.
     .eq('rental_documents.kind', 'contract')
     .limit(1, { referencedTable: 'rental_documents' })
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
+    .order(by.column, { ascending: by.ascending, nullsFirst: false })
+    .order('id', { ascending: by.ascending })
     .limit(limit + 1)
 
   switch (opts.filter) {
@@ -174,18 +194,20 @@ export async function listRentals(
         .is('rental_documents', null)
       break
   }
+  if (opts.search) {
+    const byTenant = ilikeAny(['tenant_name_snapshot'], opts.search)
+    query = query.or(propertyIds.length ? `${byTenant},property_id.in.(${propertyIds})` : byTenant)
+  }
   // A second `or` is ANDed with the filter's, not a replacement for it:
   // postgrest-js appends each one as its own query parameter.
-  if (after) query = query.or(keysetFilter(after))
+  if (after) query = query.or(keysetAfter(by, after))
 
   const { data, error } = await query
   if (error) throw error
 
   const records = (data ?? []) as unknown as RentalListQueryRecord[]
   const page = records.slice(0, limit)
-  const last = page.at(-1)
-  const nextCursor =
-    records.length > limit && last ? encodeCursor({ createdAt: last.created_at, id: last.id }) : null
+  const nextCursor = pageCursor(records, limit, by)
 
   return {
     rows: page.map((r) => {
@@ -297,18 +319,46 @@ export interface RentalPayment {
   note: string | null
 }
 
+/** The Rental page's Payment table headers. Outstanding is the generated
+ *  column (0018), sortable though the row does not select it. */
+export const RENTAL_PAYMENT_SORT_COLUMNS: Record<string, string> = {
+  type: 'type',
+  due: 'due_date',
+  amount: 'amount',
+  outstanding: 'outstanding',
+  settled: 'settled_date',
+}
+export const RENTAL_PAYMENT_SORT_KEYS = Object.keys(RENTAL_PAYMENT_SORT_COLUMNS)
+const DUE_FIRST: ResolvedSort = { token: 'due', column: 'due_date', ascending: true }
+
+/** Ids of the Org's Rentals whose Tenant name matches a searchTerm() — how a
+ *  Payment is searched by who pays. Bounded by SEARCH_ID_LIMIT. */
+export async function rentalIdsMatching(orgId: string, term: string): Promise<string[]> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('rentals')
+    .select('id')
+    .eq('org_id', orgId)
+    .or(ilikeAny(['tenant_name_snapshot'], term))
+    .limit(SEARCH_ID_LIMIT)
+  if (error) throw error
+  return (data ?? []).map((r) => r.id as string)
+}
+
 export async function listPaymentsForRental(
   orgId: string,
   rentalId: string,
+  sort?: SortState | null,
 ): Promise<{ payments: RentalPayment[]; capped: boolean }> {
+  const by = resolveSort(RENTAL_PAYMENT_SORT_COLUMNS, sort, DUE_FIRST)
   const supabase = await createClient()
   const { data, error } = await supabase
     .from('payments')
     .select('id, direction, type, due_date, amount, settled_date, settled_amount, method, note')
     .eq('org_id', orgId)
     .eq('rental_id', rentalId)
-    .order('due_date', { ascending: true })
-    .order('id', { ascending: true })
+    .order(by.column, { ascending: by.ascending, nullsFirst: false })
+    .order('id', { ascending: by.ascending })
     .limit(RENTAL_PAYMENTS_LIMIT + 1)
   if (error) throw error
 

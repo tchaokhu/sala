@@ -21,6 +21,7 @@ import {
 import { deleteRentalDocument, uploadRentalDocuments } from './document-actions'
 import { ConfirmAction } from '@/components/ConfirmAction'
 import { TableFrame } from '@/components/TableFrame'
+import { SortHeader, type SortLinks } from '@/components/SortHeader'
 import { HEAD_CELL, PANEL, ROW_LINK } from '@/components/styles'
 
 export interface ShownDocument {
@@ -58,12 +59,15 @@ export function RentalDocuments({
   own,
   earlier,
   capped,
+  sort,
 }: {
   slug: string
   rentalId: string
   own: ShownDocument[]
   earlier: EarlierDocument[]
   capped: boolean
+  /** Both tables share one: they are one query, split. */
+  sort: SortLinks
 }) {
   return (
     <section className="flex flex-col gap-3">
@@ -76,7 +80,7 @@ export function RentalDocuments({
           No Documents on this Rental yet. Upload the signed contract below, and the Tenant’s ID copy with it.
         </p>
       ) : (
-        <DocumentsTable slug={slug} docs={own} />
+        <DocumentsTable slug={slug} docs={own} sort={sort} />
       )}
 
       <UploadForm
@@ -94,7 +98,7 @@ export function RentalDocuments({
           <p className="text-sm text-muted">
             Same Property and Tenant. To delete one, open the Rental it belongs to.
           </p>
-          <DocumentsTable slug={slug} docs={earlier} earlier />
+          <DocumentsTable slug={slug} docs={earlier} earlier sort={sort} />
         </div>
       )}
 
@@ -112,21 +116,23 @@ function DocumentsTable({
   slug,
   docs,
   earlier = false,
+  sort,
 }: {
   slug: string
   docs: (ShownDocument | EarlierDocument)[]
   earlier?: boolean
+  sort: SortLinks
 }) {
   return (
     <TableFrame
       minWidth="min-w-[36rem]"
       head={
         <>
-          <th scope="col" className={HEAD_CELL}>Kind</th>
-          <th scope="col" className={HEAD_CELL}>Name</th>
-          <th scope="col" className={`${HEAD_CELL} text-right`}>Size</th>
+          <SortHeader label="Kind" sortKey="kind" sort={sort} />
+          <SortHeader label="Name" sortKey="name" sort={sort} />
+          <SortHeader label="Size" sortKey="size" sort={sort} align="right" />
           {earlier && <th scope="col" className={HEAD_CELL}>Rental</th>}
-          <th scope="col" className={HEAD_CELL}>Added</th>
+          <SortHeader label="Added" sortKey="added" sort={sort} />
           <th scope="col" className={`${HEAD_CELL} text-right`}>Manage</th>
         </>
       }

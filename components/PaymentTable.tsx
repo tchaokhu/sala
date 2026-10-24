@@ -9,6 +9,7 @@ import { PaymentSettle } from './PaymentSettle'
 import { PAYMENT_TYPE_LABELS, PaymentStatusPill } from './StatusPill'
 import { Bar } from '@/components/Skeleton'
 import { TableFrame } from './TableFrame'
+import { SortHeader, type SortLinks } from './SortHeader'
 import { HEAD_CELL } from './styles'
 
 
@@ -17,10 +18,12 @@ export function PaymentTable({
   slug,
   today,
   empty,
+  sort,
 }: {
   rows: PaymentListRow[]
   slug: string
   today: string
+  sort: SortLinks
   /** What an empty page says — it depends on the filter. */
   empty: React.ReactNode
 }) {
@@ -33,12 +36,12 @@ export function PaymentTable({
       minWidth="min-w-[64rem]"
       head={
         <>
-          <th scope="col" className={HEAD_CELL}>Due</th>
+          <SortHeader label="Due" sortKey="due" sort={sort} />
           <th scope="col" className={HEAD_CELL}>Property</th>
           <th scope="col" className={HEAD_CELL}>Who pays</th>
-          <th scope="col" className={HEAD_CELL}>Type</th>
-          <th scope="col" className={`${HEAD_CELL} text-right`}>Amount</th>
-          <th scope="col" className={`${HEAD_CELL} text-right`}>Outstanding</th>
+          <SortHeader label="Type" sortKey="type" sort={sort} />
+          <SortHeader label="Amount" sortKey="amount" sort={sort} align="right" />
+          <SortHeader label="Outstanding" sortKey="outstanding" sort={sort} align="right" />
           <th scope="col" className={HEAD_CELL}>Status</th>
           <th scope="col" className={`${HEAD_CELL} text-right`}>Manage</th>
         </>

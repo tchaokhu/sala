@@ -8,8 +8,14 @@ import { requireMember } from '@/lib/supabase-server'
 import { todayBangkok } from '@/lib/dates'
 import { formatBaht, formatDateThai } from '@/lib/format'
 import { getPaymentStatus, outstanding } from '@/lib/payments'
-import { getRental, getRentalStatus, listPaymentsForRental } from '@/lib/rentals'
-import { listRentalDocuments, signedDocumentUrls, type RentalDocument } from '@/lib/rental-documents'
+import { getRental, getRentalStatus, listPaymentsForRental, RENTAL_PAYMENT_SORT_KEYS } from '@/lib/rentals'
+import {
+  DOCUMENT_SORT_KEYS,
+  listRentalDocuments,
+  signedDocumentUrls,
+  type RentalDocument,
+} from '@/lib/rental-documents'
+import { parseSort } from '@/lib/list-sort'
 import { BackLink } from '@/components/BackLink'
 import { Fact } from '@/components/Fact'
 import { PageHeader } from '@/components/PageHeader'
@@ -19,21 +25,28 @@ import { PAYMENT_TYPE_LABELS, PaymentStatusPill, RentalStatePill, Tag } from '@/
 import { RentalManage } from './rental-forms'
 import { RentalDocuments, type ShownDocument } from './document-forms'
 import { TableFrame } from '@/components/TableFrame'
+import { SortHeader, type SortLinks } from '@/components/SortHeader'
 
 const bangkokDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' })
 
 export default async function RentalPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string; id: string }>
+  /** Two tables, so two sort parameters: Payments and Documents. */
+  searchParams: Promise<{ psort?: string; dsort?: string }>
 }) {
   const { slug, id } = await params
+  const { psort: rawPsort, dsort: rawDsort } = await searchParams
+  const paymentSort = parseSort(rawPsort, RENTAL_PAYMENT_SORT_KEYS)
+  const documentSort = parseSort(rawDsort, DOCUMENT_SORT_KEYS)
   const org = await requireMember(slug)
 
   const [rental, { payments, capped }, documents] = await Promise.all([
     getRental(org.id, id),
-    listPaymentsForRental(org.id, id),
-    listRentalDocuments(org.id, id),
+    listPaymentsForRental(org.id, id, paymentSort),
+    listRentalDocuments(org.id, id, documentSort),
   ])
   if (!rental) notFound()
 
@@ -48,6 +61,12 @@ export default async function RentalPage({
     url: urls[d.storagePath]?.url ?? null,
     downloadUrl: urls[d.storagePath]?.downloadUrl ?? null,
   })
+
+  const base = `/o/${slug}/rentals/${id}`
+  const sortParams = {
+    psort: paymentSort ? rawPsort : undefined,
+    dsort: documentSort ? rawDsort : undefined,
+  }
 
   const today = todayBangkok()
   const { state, daysLeft } = getRentalStatus(rental.endDate, today)
@@ -133,7 +152,13 @@ export default async function RentalPage({
             No Payments on this Rental — the rent is not followed and there is no Deposit or Commission
           </p>
         ) : (
-          <PaymentsTable slug={slug} payments={payments} today={today} />
+          <PaymentsTable
+            slug={slug}
+            payments={payments}
+            today={today}
+            // The schedule reads by due date until a header says otherwise.
+            sort={{ base, params: sortParams, current: paymentSort ?? { key: 'due', dir: 'asc' }, param: 'psort' }}
+          />
         )}
         {capped && (
           <p className="text-xs text-warn">
@@ -144,6 +169,7 @@ export default async function RentalPage({
       </section>
 
       <RentalDocuments
+        sort={{ base, params: sortParams, current: documentSort, param: 'dsort' }}
         slug={slug}
         rentalId={rental.id}
         own={documents.own.map(shown)}
@@ -182,22 +208,24 @@ function PaymentsTable({
   slug,
   payments,
   today,
+  sort,
 }: {
   slug: string
   payments: Awaited<ReturnType<typeof listPaymentsForRental>>['payments']
   today: string
+  sort: SortLinks
 }) {
   return (
     <TableFrame
       minWidth="min-w-[52rem]"
       head={
         <>
-          <th scope="col" className={HEAD_CELL}>Type</th>
-          <th scope="col" className={HEAD_CELL}>Due</th>
-          <th scope="col" className={`${HEAD_CELL} text-right`}>Amount</th>
-          <th scope="col" className={`${HEAD_CELL} text-right`}>Outstanding</th>
+          <SortHeader label="Type" sortKey="type" sort={sort} />
+          <SortHeader label="Due" sortKey="due" sort={sort} />
+          <SortHeader label="Amount" sortKey="amount" sort={sort} align="right" />
+          <SortHeader label="Outstanding" sortKey="outstanding" sort={sort} align="right" />
           <th scope="col" className={HEAD_CELL}>Status</th>
-          <th scope="col" className={HEAD_CELL}>Settled</th>
+          <SortHeader label="Settled" sortKey="settled" sort={sort} />
           <th scope="col" className={`${HEAD_CELL} text-right`}>Manage</th>
         </>
       }

@@ -7,6 +7,7 @@ import { formatBaht, formatDateThai } from '@/lib/format'
 import { RentalStatePill, Tag } from './StatusPill'
 import { Bar } from '@/components/Skeleton'
 import { TableFrame } from './TableFrame'
+import { SortHeader, type SortLinks } from './SortHeader'
 import { HEAD_CELL } from './styles'
 
 
@@ -14,17 +15,21 @@ export function RentalTable({
   rows,
   slug,
   today,
+  sort,
+  searching = false,
 }: {
   rows: RentalListRow[]
   slug: string
   today: string
+  sort: SortLinks
+  searching?: boolean
 }) {
   if (rows.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-border bg-surface p-8 text-center">
         <p className="font-semibold">No Rentals found</p>
         <p className="mt-1 text-sm text-muted">
-          Try a different filter, or
+          {searching ? 'Try another word, clear the search,' : 'Try a different filter,'} or
           <Link
             href={`/o/${slug}/rentals/new`}
             className="ml-1 text-accent underline-offset-4 hover:underline"
@@ -42,9 +47,9 @@ export function RentalTable({
       head={
         <>
           <th scope="col" className={HEAD_CELL}>Property</th>
-          <th scope="col" className={HEAD_CELL}>Tenant</th>
-          <th scope="col" className={HEAD_CELL}>Term</th>
-          <th scope="col" className={`${HEAD_CELL} text-right`}>Rent/month</th>
+          <SortHeader label="Tenant" sortKey="tenant" sort={sort} />
+          <SortHeader label="Term" sortKey="term" sort={sort} />
+          <SortHeader label="Rent/month" sortKey="rent" sort={sort} align="right" />
           <th scope="col" className={HEAD_CELL}>State</th>
           <th scope="col" className={`${HEAD_CELL} text-right`}>Manage</th>
         </>

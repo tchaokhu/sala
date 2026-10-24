@@ -16,6 +16,8 @@ export default function PaymentsLoading() {
         ))}
       </div>
 
+      <Bar className="h-10 w-full rounded-lg sm:w-80" />
+
       <PaymentTableSkeleton />
     </div>
   )

@@ -16,6 +16,8 @@ export default function RentalsLoading() {
         ))}
       </div>
 
+      <Bar className="h-10 w-full rounded-lg sm:w-80" />
+
       <RentalTableSkeleton />
     </div>
   )

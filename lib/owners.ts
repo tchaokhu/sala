@@ -22,8 +22,9 @@
 // there is, on the Owners page.
 
 import { createClient } from './supabase-server'
-import { decodeCursor, encodeCursor } from './cursor'
-import { keysetFilter } from './properties'
+import { decodeCursor, keysetAfter, pageCursor, resolveSort } from './cursor'
+import type { SortState } from './list-sort'
+import { ilikeAny } from './search'
 
 /** Enough Owners for any agency this product is for, and a bound rather than no
  *  bound. `capped` is what the form says out loud when it is reached, so an
@@ -32,6 +33,11 @@ import { keysetFilter } from './properties'
  *  for different reasons and should be free to move apart. */
 export const OPTIONS_LIMIT = 500
 export const OWNERS_PAGE_SIZE = 25
+
+/** The list's sortable headers. Contact is several columns and the Property
+ *  count an embed's aggregate, so neither sorts. */
+export const OWNER_SORT_COLUMNS: Record<string, string> = { name: 'name', phone: 'phone' }
+export const OWNER_SORT_KEYS = Object.keys(OWNER_SORT_COLUMNS)
 
 /** What the Property form's picker renders: "name — phone", or the name alone
  *  when there is no phone (it is optional; blank is ''). */
@@ -89,32 +95,26 @@ export interface OwnerPage {
  */
 export async function listOwners(
   orgId: string,
-  opts: { search?: string | null; cursor?: string | null; limit?: number } = {},
+  opts: { search?: string; sort?: SortState | null; cursor?: string | null; limit?: number } = {},
 ): Promise<OwnerPage> {
   const limit = opts.limit ?? OWNERS_PAGE_SIZE
-  const after = decodeCursor(opts.cursor)
+  const by = resolveSort(OWNER_SORT_COLUMNS, opts.sort)
+  const after = decodeCursor(opts.cursor, by.token)
   const supabase = await createClient()
 
   let query = supabase
     .from('owners')
     .select('id, name, phone, email, line_id, facebook_url, note, created_at, properties(count)')
     .eq('org_id', orgId)
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
+    .order(by.column, { ascending: by.ascending, nullsFirst: false })
+    .order('id', { ascending: by.ascending })
     .limit(limit + 1)
 
-  const search = (opts.search ?? '').trim()
-  // PostgREST reads * as the wildcard in `ilike`; the % and _ a person types are
-  // literal to it, but the commas and parens that would break out of the filter
-  // grammar are not, so the term is stripped of them before it goes anywhere.
-  if (search) {
-    const term = search.replace(/[,()*]/g, '')
-    query = query.or(`name.ilike.*${term}*,phone.ilike.*${term}*`)
-  }
+  if (opts.search) query = query.or(ilikeAny(['name', 'phone'], opts.search))
   // A second `or` rather than a combined one: PostgREST ANDs repeated filters,
   // which is what the keyset needs — every row after the cursor *and* matching
   // the search.
-  if (after) query = query.or(keysetFilter(after))
+  if (after) query = query.or(keysetAfter(by, after))
 
   const { data, error } = await query
   if (error) throw error
@@ -132,9 +132,7 @@ export async function listOwners(
   }[]
 
   const page = records.slice(0, limit)
-  const last = page.at(-1)
-  const nextCursor =
-    records.length > limit && last ? encodeCursor({ createdAt: last.created_at, id: last.id }) : null
+  const nextCursor = pageCursor(records, limit, by)
 
   return {
     rows: page.map((o) => ({

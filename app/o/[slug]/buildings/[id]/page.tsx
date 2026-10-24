@@ -7,13 +7,20 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { Eye, MapPin, Pencil, X } from 'lucide-react'
 import { requireMember } from '@/lib/supabase-server'
-import { BUILDING_PROPERTIES_LIMIT, getBuilding, listBuildingProperties } from '@/lib/buildings'
+import {
+  BUILDING_PROPERTIES_LIMIT,
+  getBuilding,
+  listBuildingProperties,
+  MEMBER_PROPERTY_SORT_KEYS,
+} from '@/lib/buildings'
+import { parseSort } from '@/lib/list-sort'
 import { formatBaht } from '@/lib/format'
 import { addressInitial, provinceList } from '@/lib/thai-places'
 import { BackLink } from '@/components/BackLink'
 import { PageHeader } from '@/components/PageHeader'
 import { MapPreview } from '@/components/MapPreview'
 import { StatusPill } from '@/components/StatusPill'
+import { SortHeader, type SortLinks } from '@/components/SortHeader'
 import { TableFrame } from '@/components/TableFrame'
 import { BUTTON, HEAD_CELL, PANEL, PRIMARY_BUTTON } from '@/components/styles'
 import { DeleteBuildingForm, EditBuildingForm } from '../building-forms'
@@ -23,18 +30,25 @@ export default async function BuildingPage({
   searchParams,
 }: {
   params: Promise<{ slug: string; id: string }>
-  searchParams: Promise<{ edit?: string }>
+  searchParams: Promise<{ edit?: string; sort?: string }>
 }) {
   const { slug, id } = await params
-  const editing = (await searchParams).edit === '1'
+  const { edit, sort: rawSort } = await searchParams
+  const editing = edit === '1'
+  const sort = parseSort(rawSort, MEMBER_PROPERTY_SORT_KEYS)
   const here = `/o/${slug}/buildings/${id}`
+  const sortLinks: SortLinks = {
+    base: here,
+    params: { edit: editing ? '1' : undefined, sort: sort ? rawSort : undefined },
+    current: sort,
+  }
 
   const org = await requireMember(slug)
   // Both keyed by the id from the URL and read under the Org, so they do not
   // wait on each other; a foreign id finds nothing in either.
   const [building, properties] = await Promise.all([
     getBuilding(org.id, id),
-    listBuildingProperties(org.id, id),
+    listBuildingProperties(org.id, id, sort),
   ])
   if (!building) notFound()
 
@@ -121,9 +135,9 @@ export default async function BuildingPage({
             minWidth="min-w-[32rem]"
             head={
               <>
-                <th scope="col" className={HEAD_CELL}>Property</th>
-                <th scope="col" className={`${HEAD_CELL} text-right`}>Rent/month</th>
-                <th scope="col" className={HEAD_CELL}>Status</th>
+                <SortHeader label="Property" sortKey="title" sort={sortLinks} />
+                <SortHeader label="Rent/month" sortKey="rent" sort={sortLinks} align="right" />
+                <SortHeader label="Status" sortKey="status" sort={sortLinks} />
                 <th scope="col" className={`${HEAD_CELL} text-right`}>Manage</th>
               </>
             }

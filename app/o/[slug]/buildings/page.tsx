@@ -6,24 +6,20 @@
 // Buildings read as a list rather than twenty maps (ADR 0008 for why the map is
 // the Building's and not the unit's).
 //
-// Search and cursor live in the URL, like the Property list, so the page is
-// shareable and the back button works.
+// Search, sort and cursor live in the URL, like the Property list, so the page
+// is shareable and the back button works.
 
 import Link from 'next/link'
-import {
-  ChevronRight,
-  ChevronsLeft,
-  Eye,
-  MapPin,
-  Pencil,
-  Plus,
-  Search,
-} from 'lucide-react'
+import { ChevronRight, ChevronsLeft, Eye, MapPin, Pencil, Plus } from 'lucide-react'
 import { requireMember } from '@/lib/supabase-server'
-import { BUILDINGS_PAGE_SIZE, listBuildings } from '@/lib/buildings'
+import { BUILDING_SORT_KEYS, BUILDINGS_PAGE_SIZE, listBuildings } from '@/lib/buildings'
+import { listHref, parseSort } from '@/lib/list-sort'
+import { searchTerm } from '@/lib/search'
 import { PageHeader } from '@/components/PageHeader'
 import { PagerLink } from '@/components/ListControls'
-import { HEAD_CELL, ROW_LINK, SEARCH_INPUT } from '@/components/styles'
+import { SearchForm } from '@/components/SearchForm'
+import { SortHeader, type SortLinks } from '@/components/SortHeader'
+import { HEAD_CELL, ROW_LINK } from '@/components/styles'
 import { DeleteBuildingForm } from './building-forms'
 import { TableFrame } from '@/components/TableFrame'
 
@@ -32,16 +28,19 @@ export default async function BuildingsPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>
-  searchParams: Promise<{ q?: string; cursor?: string }>
+  searchParams: Promise<{ q?: string; sort?: string; cursor?: string }>
 }) {
   const { slug } = await params
-  const { q, cursor } = await searchParams
+  const { q, sort: rawSort, cursor } = await searchParams
+  const search = searchTerm(q)
+  const sort = parseSort(rawSort, BUILDING_SORT_KEYS)
 
   const org = await requireMember(slug)
-  const page = await listBuildings(org.id, { search: q, cursor })
+  const page = await listBuildings(org.id, { search, sort, cursor })
 
   const base = `/o/${slug}/buildings`
-  const search = (q ?? '').trim()
+  const list = { q: search, sort: sort ? rawSort : undefined }
+  const sortLinks: SortLinks = { base, params: list, current: sort }
 
   return (
     <div className="flex flex-col gap-6">
@@ -59,35 +58,7 @@ export default async function BuildingsPage({
         }
       />
 
-      {/* A form, not a controlled input: the search term is a location. */}
-      <form action={base} className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 sm:max-w-xs">
-          <Search
-            size={16}
-            aria-hidden
-            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted"
-          />
-          <input
-            type="search"
-            name="q"
-            defaultValue={search}
-            placeholder="Search Building names"
-            aria-label="Search Building names"
-            className={`${SEARCH_INPUT} w-full pl-9`}
-          />
-        </div>
-        <button
-          type="submit"
-          className="rounded-lg border border-border px-3 py-2 text-sm transition-colors hover:text-ink"
-        >
-          Search
-        </button>
-        {search && (
-          <Link href={base} className="text-sm text-muted transition-colors hover:text-ink">
-            Clear search
-          </Link>
-        )}
-      </form>
+      <SearchForm base={base} params={list} placeholder="Search Building names" />
 
       {page.rows.length === 0 ? (
         <div className="rounded-xl border border-dashed border-border bg-surface p-8 text-center">
@@ -110,8 +81,8 @@ export default async function BuildingsPage({
           minWidth="min-w-[40rem]"
           head={
             <>
-              <th scope="col" className={HEAD_CELL}>Building</th>
-              <th scope="col" className={HEAD_CELL}>Area</th>
+              <SortHeader label="Building" sortKey="name" sort={sortLinks} />
+              <SortHeader label="Area" sortKey="area" sort={sortLinks} />
               <th scope="col" className={`${HEAD_CELL} text-right`}>Properties</th>
               <th scope="col" className={HEAD_CELL}>Map</th>
               <th scope="col" className={`${HEAD_CELL} text-right`}>Manage</th>
@@ -171,16 +142,13 @@ export default async function BuildingsPage({
         </span>
         <div className="flex items-center gap-2">
           <PagerLink
-            href={search ? `${base}?q=${encodeURIComponent(search)}` : base}
+            href={listHref(base, list)}
             disabled={!cursor}
             icon={ChevronsLeft}
             label="First page"
           />
           <PagerLink
-            href={`${base}?${new URLSearchParams({
-              ...(search ? { q: search } : {}),
-              cursor: page.nextCursor ?? '',
-            })}`}
+            href={listHref(base, list, { cursor: page.nextCursor })}
             disabled={!page.nextCursor}
             icon={ChevronRight}
             iconSide="right"

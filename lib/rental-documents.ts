@@ -8,6 +8,8 @@
 
 import 'server-only'
 import { createClient } from './supabase-server'
+import { resolveSort } from './cursor'
+import type { SortState } from './list-sort'
 import { SIGNED_URL_TTL_SECONDS } from './property-storage'
 import { documentExtension, documentFileName, type RentalDocumentKind } from './document-input'
 
@@ -43,6 +45,15 @@ export interface RentalDocuments {
 
 export const RENTAL_DOCUMENTS_LIMIT = 200
 
+/** The Documents table's sortable headers; newest first otherwise. */
+export const DOCUMENT_SORT_COLUMNS: Record<string, string> = {
+  kind: 'kind',
+  name: 'file_name',
+  size: 'size_bytes',
+  added: 'created_at',
+}
+export const DOCUMENT_SORT_KEYS = Object.keys(DOCUMENT_SORT_COLUMNS)
+
 interface DocumentRecord {
   id: string
   rental_id: string
@@ -65,7 +76,12 @@ interface DocumentRecord {
  *
  * Another Org's Rental and a missing one both give empty lists.
  */
-export async function listRentalDocuments(orgId: string, rentalId: string): Promise<RentalDocuments> {
+export async function listRentalDocuments(
+  orgId: string,
+  rentalId: string,
+  sort?: SortState | null,
+): Promise<RentalDocuments> {
+  const by = resolveSort(DOCUMENT_SORT_COLUMNS, sort)
   const supabase = await createClient()
 
   const { data: rental, error: rentalError } = await supabase
@@ -94,8 +110,8 @@ export async function listRentalDocuments(orgId: string, rentalId: string): Prom
     : query.eq('rental_id', rentalId)
 
   const { data, error } = await query
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
+    .order(by.column, { ascending: by.ascending, nullsFirst: false })
+    .order('id', { ascending: by.ascending })
     .limit(RENTAL_DOCUMENTS_LIMIT + 1)
   if (error) throw error
 

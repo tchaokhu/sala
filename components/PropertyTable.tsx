@@ -27,6 +27,7 @@ import { PropertyDeleteAction } from './PropertyDeleteAction'
 import type { PropertyListRow } from '@/lib/properties'
 import { Bar } from '@/components/Skeleton'
 import { TableFrame } from './TableFrame'
+import { SortHeader, type SortLinks } from './SortHeader'
 import { HEAD_CELL } from './styles'
 
 const TYPE_ICONS: Record<PropertyListRow['propertyType'], LucideIcon> = {
@@ -60,12 +61,16 @@ export function PropertyTable({
   rows,
   slug,
   newHref,
+  sort,
+  searching = false,
 }: {
   rows: PropertyListRow[]
   /** The Org this list belongs to — the edit link's other half. It comes from
    *  the route, not from a row. */
   slug: string
   newHref?: string
+  sort: SortLinks
+  searching?: boolean
 }) {
   if (rows.length === 0) {
     return (
@@ -74,7 +79,7 @@ export function PropertyTable({
         {/* The advice was already here. Its second half is now a door rather
             than a suggestion. */}
         <p className="mt-1 text-sm text-muted">
-          Try a different status filter, or
+          {searching ? 'Try another word, clear the search,' : 'Try a different status filter,'} or
           {newHref ? (
             <Link href={newHref} className="ml-1 text-accent underline-offset-4 hover:underline">
               add a Property
@@ -92,11 +97,11 @@ export function PropertyTable({
       minWidth="min-w-[68rem]"
       head={
         <>
-          <th scope="col" className={HEAD_CELL}>Property</th>
-          <th scope="col" className={HEAD_CELL}>Type</th>
-          <th scope="col" className={HEAD_CELL}>Size</th>
-          <th scope="col" className={`${HEAD_CELL} text-right`}>Rent/month</th>
-          <th scope="col" className={HEAD_CELL}>Status</th>
+          <SortHeader label="Property" sortKey="title" sort={sort} />
+          <SortHeader label="Type" sortKey="type" sort={sort} />
+          <SortHeader label="Size" sortKey="size" sort={sort} />
+          <SortHeader label="Rent/month" sortKey="rent" sort={sort} align="right" />
+          <SortHeader label="Status" sortKey="status" sort={sort} />
           <th scope="col" className={HEAD_CELL}>Current Tenant</th>
           <th scope="col" className={HEAD_CELL}>Owner</th>
           <th scope="col" className={HEAD_CELL}>Posted</th>

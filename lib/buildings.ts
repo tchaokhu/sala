@@ -15,14 +15,25 @@
 // creating and editing a Property need that resolved the same way.
 
 import { createClient } from './supabase-server'
-import { decodeCursor, encodeCursor } from './cursor'
-import { embeddedOne, keysetFilter, type PropertyStatus } from './properties'
+import { decodeCursor, keysetAfter, pageCursor, resolveSort, type ResolvedSort } from './cursor'
+import type { SortState } from './list-sort'
+import { embeddedOne, PROPERTY_SORT_COLUMNS, type PropertyStatus } from './properties'
+import { ilikeAny } from './search'
 
 /** Enough Buildings for any agency this product is for, and a bound rather than
  *  no bound. `capped` is what the form says out loud when it is reached, so a
  *  missing Building reads as "there are more than this" instead of "it is gone". */
 export const OPTIONS_LIMIT = 500
 export const BUILDINGS_PAGE_SIZE = 25
+
+/** The list's sortable headers. The Property count is an embed's aggregate,
+ *  which a keyset cannot seek on. */
+export const BUILDING_SORT_COLUMNS: Record<string, string> = { name: 'name', area: 'district' }
+export const BUILDING_SORT_KEYS = Object.keys(BUILDING_SORT_COLUMNS)
+
+/** A Building's or an Owner's Properties: the columns that table shows. */
+export const MEMBER_PROPERTY_SORT_KEYS = ['title', 'rent', 'status']
+const BY_TITLE: ResolvedSort = { token: 'title', column: 'title', ascending: true }
 
 export interface BuildingOption {
   id: string
@@ -86,26 +97,24 @@ export interface BuildingPage {
  */
 export async function listBuildings(
   orgId: string,
-  opts: { search?: string | null; cursor?: string | null; limit?: number } = {},
+  opts: { search?: string; sort?: SortState | null; cursor?: string | null; limit?: number } = {},
 ): Promise<BuildingPage> {
   const limit = opts.limit ?? BUILDINGS_PAGE_SIZE
-  const after = decodeCursor(opts.cursor)
+  const by = resolveSort(BUILDING_SORT_COLUMNS, opts.sort)
+  const after = decodeCursor(opts.cursor, by.token)
   const supabase = await createClient()
 
   let query = supabase
     .from('buildings')
     .select('id, name, name_en, district, province, google_map_url, created_at, properties(count)')
     .eq('org_id', orgId)
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
+    .order(by.column, { ascending: by.ascending, nullsFirst: false })
+    .order('id', { ascending: by.ascending })
     .limit(limit + 1)
 
-  const search = (opts.search ?? '').trim()
-  // PostgREST reads * as the wildcard in `ilike`; the % and _ a person types are
-  // literal to it, but the commas and parens that would break out of the filter
-  // grammar are not, so the term is stripped of them before it goes anywhere.
-  if (search) query = query.ilike('name', `*${search}*`)
-  if (after) query = query.or(keysetFilter(after))
+  // The English name too: the picker shows it first, so it is what people type.
+  if (opts.search) query = query.or(ilikeAny(['name', 'name_en'], opts.search))
+  if (after) query = query.or(keysetAfter(by, after))
 
   const { data, error } = await query
   if (error) throw error
@@ -122,9 +131,7 @@ export async function listBuildings(
   }[]
 
   const page = records.slice(0, limit)
-  const last = page.at(-1)
-  const nextCursor =
-    records.length > limit && last ? encodeCursor({ createdAt: last.created_at, id: last.id }) : null
+  const nextCursor = pageCursor(records, limit, by)
 
   return {
     rows: page.map((b) => ({
@@ -217,28 +224,30 @@ export interface BuildingProperty {
 }
 
 /** The Properties in one Building, for its page. Bounded; `capped` says so. */
-export function listBuildingProperties(orgId: string, buildingId: string) {
-  return listPropertiesWhere(orgId, 'building_id', buildingId)
+export function listBuildingProperties(orgId: string, buildingId: string, sort?: SortState | null) {
+  return listPropertiesWhere(orgId, 'building_id', buildingId, sort)
 }
 
 /** The Properties one Owner owns, for the Owner's page — the same read. */
-export function listOwnerProperties(orgId: string, ownerId: string) {
-  return listPropertiesWhere(orgId, 'owner_id', ownerId)
+export function listOwnerProperties(orgId: string, ownerId: string, sort?: SortState | null) {
+  return listPropertiesWhere(orgId, 'owner_id', ownerId, sort)
 }
 
 async function listPropertiesWhere(
   orgId: string,
   column: 'building_id' | 'owner_id',
   id: string,
+  sort?: SortState | null,
 ): Promise<{ rows: BuildingProperty[]; capped: boolean }> {
+  const by = resolveSort(PROPERTY_SORT_COLUMNS, sort, BY_TITLE)
   const supabase = await createClient()
   const { data, error } = await supabase
     .from('properties')
     .select('id, title, room_number, floor, status, price_monthly, owners(name)')
     .eq('org_id', orgId)
     .eq(column, id)
-    .order('title', { ascending: true })
-    .order('id', { ascending: true })
+    .order(by.column, { ascending: by.ascending, nullsFirst: false })
+    .order('id', { ascending: by.ascending })
     .limit(BUILDING_PROPERTIES_LIMIT + 1)
   if (error) throw error
 

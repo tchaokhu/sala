@@ -4,6 +4,9 @@
 
 import 'server-only'
 import { createClient } from './supabase-server'
+import { resolveSort, type ResolvedSort } from './cursor'
+import type { SortState } from './list-sort'
+import { ilikeAny } from './search'
 import type { TemplateCategory } from './template-input'
 
 export interface DocumentTemplate {
@@ -18,13 +21,31 @@ export interface DocumentTemplate {
 
 export const TEMPLATES_LIMIT = 200
 
-export async function listTemplates(orgId: string): Promise<{ templates: DocumentTemplate[]; capped: boolean }> {
+/** The Templates table's sortable headers; by category otherwise. */
+export const TEMPLATE_SORT_COLUMNS: Record<string, string> = {
+  title: 'title',
+  category: 'category',
+  file: 'file_name',
+  size: 'size_bytes',
+  added: 'created_at',
+}
+export const TEMPLATE_SORT_KEYS = Object.keys(TEMPLATE_SORT_COLUMNS)
+const BY_CATEGORY: ResolvedSort = { token: 'category', column: 'category', ascending: true }
+
+export async function listTemplates(
+  orgId: string,
+  opts: { search?: string; sort?: SortState | null } = {},
+): Promise<{ templates: DocumentTemplate[]; capped: boolean }> {
+  const by = resolveSort(TEMPLATE_SORT_COLUMNS, opts.sort, BY_CATEGORY)
   const supabase = await createClient()
-  const { data, error } = await supabase
+  let query = supabase
     .from('document_templates')
     .select('id, category, title, file_name, size_bytes, created_at, storage_path')
     .eq('org_id', orgId)
-    .order('category')
+  if (opts.search) query = query.or(ilikeAny(['title', 'file_name'], opts.search))
+  const { data, error } = await query
+    .order(by.column, { ascending: by.ascending })
+    // Title then file name inside a category, as the list always read.
     .order('title')
     .order('file_name')
     .limit(TEMPLATES_LIMIT + 1)

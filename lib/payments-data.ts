@@ -6,9 +6,11 @@
 // a client component must not import it — the pure half is lib/payments.ts.
 
 import { createClient } from './supabase-server'
-import { decodeCursor, encodeCursor, type PageKey } from './cursor'
+import { decodeCursor, keysetAfter, pageCursor, resolveSort } from './cursor'
 import { addDaysIso, todayBangkok } from './dates'
-import type { RentalPayment } from './rentals'
+import type { SortState } from './list-sort'
+import { propertyIdsMatching } from './properties'
+import { rentalIdsMatching, type RentalPayment } from './rentals'
 
 export const PAYMENTS_PAGE_SIZE = 25
 
@@ -75,6 +77,21 @@ function toRow(r: PaymentRecord): PaymentListRow {
   }
 }
 
+/** The list's sortable headers. Property and Who pays are embeds and Status
+ *  is derived, so none of them sorts. */
+export const PAYMENT_SORT_COLUMNS: Record<string, string> = {
+  due: 'due_date',
+  type: 'type',
+  amount: 'amount',
+  outstanding: 'outstanding',
+}
+export const PAYMENT_SORT_KEYS = Object.keys(PAYMENT_SORT_COLUMNS)
+
+/** The order a filter opens in, as a header shows it. */
+export function defaultPaymentSort(filter: PaymentFilter): SortState {
+  return { key: 'due', dir: ASCENDING[filter] ? 'asc' : 'desc' }
+}
+
 /** Overdue and Due soon are to-do lists, oldest first; the rest are records,
  *  newest first. */
 const ASCENDING: Record<PaymentFilter, boolean> = {
@@ -86,13 +103,17 @@ const ASCENDING: Record<PaymentFilter, boolean> = {
 }
 
 /**
- * One page of an Org's Payments, keyset on (due_date, id). The cursor's
- * `createdAt` carries the due date — the sort key, whatever its column.
+ * One page of an Org's Payments, keyset on (sorted column, id) — the due date
+ * unless a header asked for another.
  */
 export async function listPayments(
   orgId: string,
   opts: {
     filter?: PaymentFilter | null
+    /** A searchTerm(); matches the Property's title or room number, or the
+     *  Tenant's name. */
+    search?: string
+    sort?: SortState | null
     cursor?: string | null
     today?: string
     limit?: number
@@ -101,16 +122,28 @@ export async function listPayments(
   const filter = opts.filter ?? 'overdue'
   const limit = opts.limit ?? PAYMENTS_PAGE_SIZE
   const today = opts.today ?? todayBangkok()
-  const after = decodeCursor(opts.cursor)
-  const ascending = ASCENDING[filter]
+  const by = resolveSort(PAYMENT_SORT_COLUMNS, opts.sort ?? defaultPaymentSort(filter))
+  const after = decodeCursor(opts.cursor, by.token)
+
+  // Payments carry no words of their own to match, so a search finds the
+  // Properties and Rentals first — independent of each other, so together.
+  let matching: { propertyIds: string[]; rentalIds: string[] } | null = null
+  if (opts.search) {
+    const [propertyIds, rentalIds] = await Promise.all([
+      propertyIdsMatching(orgId, opts.search),
+      rentalIdsMatching(orgId, opts.search),
+    ])
+    if (propertyIds.length === 0 && rentalIds.length === 0) return { rows: [], nextCursor: null }
+    matching = { propertyIds, rentalIds }
+  }
   const supabase = await createClient()
 
   let query = supabase
     .from('payments')
     .select(COLUMNS)
     .eq('org_id', orgId)
-    .order('due_date', { ascending })
-    .order('id', { ascending })
+    .order(by.column, { ascending: by.ascending, nullsFirst: false })
+    .order('id', { ascending: by.ascending })
     .limit(limit + 1)
 
   switch (filter) {
@@ -127,30 +160,32 @@ export async function listPayments(
       query = query.lte('outstanding', 0)
       break
   }
+  if (matching) {
+    const { propertyIds, rentalIds } = matching
+    query = query.or(
+      [
+        propertyIds.length ? `property_id.in.(${propertyIds})` : '',
+        rentalIds.length ? `rental_id.in.(${rentalIds})` : '',
+      ]
+        .filter(Boolean)
+        .join(','),
+    )
+  }
   if (after) {
-    // The plain bound is what lets payments_org_due_idx seek to the page; the
-    // OR alone is only a filter, applied to every row before the cursor (0018).
-    query = ascending ? query.gte('due_date', after.createdAt) : query.lte('due_date', after.createdAt)
-    query = query.or(keysetAfter(after, ascending))
+    // On the due date, the plain bound is what lets payments_org_due_idx seek
+    // to the page; the OR alone is only a filter, applied to every row before
+    // the cursor (0018). due_date is NOT NULL, so the bound drops nothing.
+    if (by.column === 'due_date' && after.value) {
+      query = by.ascending ? query.gte('due_date', after.value) : query.lte('due_date', after.value)
+    }
+    query = query.or(keysetAfter(by, after))
   }
 
   const { data, error } = await query
   if (error) throw error
 
   const records = (data ?? []) as unknown as PaymentRecord[]
-  const page = records.slice(0, limit)
-  const last = page.at(-1)
-  return {
-    rows: page.map(toRow),
-    nextCursor:
-      records.length > limit && last ? encodeCursor({ createdAt: last.due_date, id: last.id }) : null,
-  }
-}
-
-/** Strictly past the cursor in the list's order. */
-function keysetAfter(after: PageKey, ascending: boolean): string {
-  const op = ascending ? 'gt' : 'lt'
-  return `due_date.${op}.${after.createdAt},and(due_date.eq.${after.createdAt},id.${op}.${after.id})`
+  return { rows: records.slice(0, limit).map(toRow), nextCursor: pageCursor(records, limit, by) }
 }
 
 /** One Payment, or null — another Org's and a missing one are the same null. */

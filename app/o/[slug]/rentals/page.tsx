@@ -1,5 +1,6 @@
 // The Rental list: the counts from one aggregate (org_rental_counts), then a
-// bounded keyset page. Filter and cursor live in the URL, as on Properties.
+// bounded keyset page. Filter, search, sort and cursor live in the URL, as on
+// Properties.
 
 import Link from 'next/link'
 import { ChevronRight, ChevronsLeft, Plus } from 'lucide-react'
@@ -9,12 +10,16 @@ import {
   getRentalCounts,
   isRentalFilter,
   listRentals,
+  RENTAL_SORT_KEYS,
   RENTALS_PAGE_SIZE,
   type RentalCounts,
   type RentalFilter,
 } from '@/lib/rentals'
+import { listHref, parseSort } from '@/lib/list-sort'
+import { searchTerm } from '@/lib/search'
 import { PageHeader } from '@/components/PageHeader'
 import { FilterChip, PagerLink } from '@/components/ListControls'
+import { SearchForm } from '@/components/SearchForm'
 import { RentalTable } from '@/components/RentalTable'
 
 const CHIPS: { filter: RentalFilter; label: string; count: keyof RentalCounts; tone?: 'warn' }[] = [
@@ -30,11 +35,13 @@ export default async function RentalsPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>
-  searchParams: Promise<{ filter?: string; cursor?: string }>
+  searchParams: Promise<{ filter?: string; cursor?: string; q?: string; sort?: string }>
 }) {
   const { slug } = await params
-  const { filter: rawFilter, cursor } = await searchParams
+  const { filter: rawFilter, cursor, q, sort: rawSort } = await searchParams
   const filter: RentalFilter | null = isRentalFilter(rawFilter) ? rawFilter : null
+  const search = searchTerm(q)
+  const sort = parseSort(rawSort, RENTAL_SORT_KEYS)
 
   const org = await requireMember(slug)
   // One "today" for the counts, the filter and every row's pill, so a chip's
@@ -43,17 +50,12 @@ export default async function RentalsPage({
 
   const [counts, page] = await Promise.all([
     getRentalCounts(org.id, today),
-    listRentals(org.id, { filter, cursor, today }),
+    listRentals(org.id, { filter, search, sort, cursor, today }),
   ])
 
   const base = `/o/${slug}/rentals`
-  function link(opts: { filter?: RentalFilter | null; cursor?: string } = {}) {
-    const q = new URLSearchParams()
-    if (opts.filter) q.set('filter', opts.filter)
-    if (opts.cursor) q.set('cursor', opts.cursor)
-    const qs = q.toString()
-    return qs ? `${base}?${qs}` : base
-  }
+  const list = { filter: filter ?? undefined, q: search, sort: sort ? rawSort : undefined }
+  const link = (f: RentalFilter | null = null) => listHref(base, list, { filter: f ?? undefined })
 
   // Every Rental is active or ended; `cancelled` is never written (TASK
   // decision 8). A room let by another agent is not a Rental (ADR 0016).
@@ -86,7 +88,7 @@ export default async function RentalsPage({
         {CHIPS.map((c) => (
           <FilterChip
             key={c.filter}
-            href={link({ filter: c.filter })}
+            href={link(c.filter)}
             active={filter === c.filter}
             label={c.label}
             count={counts[c.count]}
@@ -95,23 +97,37 @@ export default async function RentalsPage({
         ))}
       </nav>
 
-      <RentalTable rows={page.rows} slug={slug} today={today} />
+      <SearchForm base={base} params={list} placeholder="Search by Tenant, Property or room" />
+
+      <RentalTable
+        rows={page.rows}
+        slug={slug}
+        today={today}
+        sort={{ base, params: list, current: sort }}
+        searching={Boolean(search)}
+      />
 
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
         <span>
           {showing > 0 ? (
             <>
-              Showing <span className="tabular font-semibold text-ink">{showing}</span> of{' '}
-              <span className="tabular font-semibold text-ink">{matching}</span>
+              Showing <span className="tabular font-semibold text-ink">{showing}</span>
+              {/* The chip counts know nothing of the search. */}
+              {!search && (
+                <>
+                  {' '}
+                  of <span className="tabular font-semibold text-ink">{matching}</span>
+                </>
+              )}
             </>
           ) : (
             'Nothing to show'
           )}
         </span>
         <div className="flex items-center gap-2">
-          <PagerLink href={link({ filter })} disabled={!cursor} icon={ChevronsLeft} label="First page" />
+          <PagerLink href={listHref(base, list)} disabled={!cursor} icon={ChevronsLeft} label="First page" />
           <PagerLink
-            href={link({ filter, cursor: page.nextCursor ?? undefined })}
+            href={listHref(base, list, { cursor: page.nextCursor })}
             disabled={!page.nextCursor}
             icon={ChevronRight}
             iconSide="right"

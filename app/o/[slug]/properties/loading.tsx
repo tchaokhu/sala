@@ -19,6 +19,8 @@ export default function PropertiesLoading() {
         ))}
       </div>
 
+      <Bar className="h-10 w-full rounded-lg sm:w-80" />
+
       <PropertyTableSkeleton />
     </div>
   )

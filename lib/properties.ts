@@ -11,18 +11,31 @@
 // the ids the first returned). What it is not is a query per row.
 
 import { createClient } from './supabase-server'
-import { decodeCursor, encodeCursor, type PageKey } from './cursor'
+import { decodeCursor, keysetAfter, pageCursor, resolveSort } from './cursor'
+import type { SortState } from './list-sort'
+import { ilikeAny, SEARCH_ID_LIMIT } from './search'
 // Type-only, so nothing server-side follows it back the other way: the runtime
 // list of Property types lives in property-input.ts, which a client form can
 // import without dragging next/headers into the browser bundle.
 import type { PropertyType } from './property-input'
-// Also type-only, and the other way round: buildings.ts and owners.ts import
-// keysetFilter from here at runtime, so a value import back would close the
-// cycle.
+// Also type-only, and the other way round: buildings.ts imports embeddedOne
+// from here at runtime, so a value import back would close the cycle.
 import type { BuildingOption } from './buildings'
 import type { OwnerOption } from './owners'
 
 export const PAGE_SIZE = 25
+
+/** The list's sortable headers and the column behind each. Only the row's own
+ *  columns: Owner, Tenant and Posted come from embeds, which PostgREST cannot
+ *  order the parent by and a keyset cannot seek on. */
+export const PROPERTY_SORT_COLUMNS: Record<string, string> = {
+  title: 'title',
+  type: 'property_type',
+  size: 'area_sqm',
+  rent: 'price_monthly',
+  status: 'status',
+}
+export const PROPERTY_SORT_KEYS = Object.keys(PROPERTY_SORT_COLUMNS)
 
 /** `rented` means an active Rental of ours (ADR 0009); `let_elsewhere` is a room
  *  another agent let, marked on the Property alone (ADR 0016). */
@@ -119,6 +132,9 @@ export async function listProperties(
   orgId: string,
   opts: {
     status?: PropertyStatus | null
+    /** A searchTerm(); matches the title or the room number. */
+    search?: string
+    sort?: SortState | null
     cursor?: string | null
     limit?: number
     /** Only available rooms with no Posting at all — the same rooms
@@ -127,7 +143,8 @@ export async function listProperties(
   } = {},
 ): Promise<PropertyPage> {
   const limit = opts.limit ?? PAGE_SIZE
-  const after = decodeCursor(opts.cursor)
+  const by = resolveSort(PROPERTY_SORT_COLUMNS, opts.sort)
+  const after = decodeCursor(opts.cursor, by.token)
   const supabase = await createClient()
 
   let query = supabase
@@ -145,8 +162,8 @@ export async function listProperties(
         'rentals(tenant_name_snapshot, end_date)',
     )
     .eq('org_id', orgId)
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
+    .order(by.column, { ascending: by.ascending, nullsFirst: false })
+    .order('id', { ascending: by.ascending })
     // One more than asked for: if it comes back, there is another page. Cheaper
     // than a second count query, and it cannot disagree with the rows shown.
     .limit(limit + 1)
@@ -162,7 +179,10 @@ export async function listProperties(
   // count is: a let room needs no advertising, and a list longer than the
   // number on its chip is one a person cannot trust.
   if (opts.postedNowhere) query = query.is('postings', null).eq('status', 'available')
-  if (after) query = query.or(keysetFilter(after))
+  if (opts.search) query = query.or(ilikeAny(['title', 'room_number'], opts.search))
+  // A second `or` is ANDed with the search's: postgrest-js appends each one as
+  // its own query parameter.
+  if (after) query = query.or(keysetAfter(by, after))
 
   const { data, error } = await query
   if (error) throw error
@@ -172,9 +192,7 @@ export async function listProperties(
   // than the row.
   const records = (data ?? []) as unknown as PropertyRecord[]
   const page = records.slice(0, limit)
-  const last = page.at(-1)
-  const nextCursor =
-    records.length > limit && last ? encodeCursor({ createdAt: last.created_at, id: last.id }) : null
+  const nextCursor = pageCursor(records, limit, by)
 
   return {
     rows: page.map((p) => ({
@@ -200,20 +218,19 @@ export async function listProperties(
   }
 }
 
-/** The half of the keyset that PostgREST has to be told in its own dialect:
- *  everything strictly after the last row in the sort order (newest first,
- *  id breaking ties). Exported so a test can read what gets sent. */
-export function keysetFilter(after: PageKey): string {
-  // The timestamp goes back exactly as Postgres wrote it. Passing it through a
-  // JavaScript Date first — to "normalise" it — silently truncates microseconds
-  // to milliseconds, and then `created_at.eq` matches nothing and
-  // `created_at.lt` excludes the very rows that share the cursor's timestamp.
-  // Every row of a batch import shares it, so the second page comes back empty
-  // and the list looks like it ends after twenty-five rows. Postgres compares
-  // timestamptz by instant, so whatever offset it is written with is already
-  // correct; there is nothing to normalise.
-  const at = after.createdAt
-  return `created_at.lt.${at},and(created_at.eq.${at},id.lt.${after.id})`
+/** The Org's Properties whose title or room number match a searchTerm() — how
+ *  a Rental or a Payment is searched by where it is, since PostgREST cannot OR
+ *  a parent's column with an embed's. Bounded by SEARCH_ID_LIMIT. */
+export async function propertyIdsMatching(orgId: string, term: string): Promise<string[]> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('properties')
+    .select('id')
+    .eq('org_id', orgId)
+    .or(ilikeAny(['title', 'room_number'], term))
+    .limit(SEARCH_ID_LIMIT)
+  if (error) throw error
+  return (data ?? []).map((r) => r.id as string)
 }
 
 /** One Property as the edit form needs it: every column the form can change,

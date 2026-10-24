@@ -7,9 +7,12 @@ import { Plus } from 'lucide-react'
 import { requireMember } from '@/lib/supabase-server'
 import { cleanText } from '@/lib/validate'
 import { PANEL } from '@/components/styles'
-import { listTemplates } from '@/lib/document-templates'
+import { listTemplates, TEMPLATE_SORT_KEYS } from '@/lib/document-templates'
 import { signedDocumentUrls } from '@/lib/rental-documents'
+import { parseSort } from '@/lib/list-sort'
+import { searchTerm } from '@/lib/search'
 import { PageHeader } from '@/components/PageHeader'
+import { SearchForm } from '@/components/SearchForm'
 import { TemplateLibrary, type ShownTemplate } from './template-forms'
 
 const bangkokDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' })
@@ -19,12 +22,14 @@ export default async function TemplatesPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>
-  searchParams: Promise<{ rental?: string }>
+  searchParams: Promise<{ rental?: string; q?: string; sort?: string }>
 }) {
   const [{ slug }, query] = await Promise.all([params, searchParams])
   const rentalId = cleanText(query.rental, 40) || null
+  const search = searchTerm(query.q)
+  const sort = parseSort(query.sort, TEMPLATE_SORT_KEYS)
   const org = await requireMember(slug)
-  const { templates, capped } = await listTemplates(org.id)
+  const { templates, capped } = await listTemplates(org.id, { search, sort })
   const urls = await signedDocumentUrls(templates)
 
   // storagePath stays on the server.
@@ -39,6 +44,9 @@ export default async function TemplatesPage({
     downloadUrl: urls[t.storagePath]?.downloadUrl ?? null,
   }))
   const titles = new Set(templates.map((t) => t.title)).size
+  const base = `/o/${slug}/templates`
+  // ?rental= rides along, so searching or sorting keeps Fill filling from it.
+  const list = { rental: rentalId ?? undefined, q: search, sort: sort ? query.sort : undefined }
 
   return (
     <div className="flex flex-col gap-6">
@@ -66,7 +74,14 @@ export default async function TemplatesPage({
           Rental you came from.
         </p>
       )}
-      <TemplateLibrary slug={slug} templates={shown} rentalId={rentalId} />
+      <SearchForm base={base} params={list} placeholder="Search by title or file name" />
+      <TemplateLibrary
+        slug={slug}
+        templates={shown}
+        rentalId={rentalId}
+        sort={{ base, params: list, current: sort }}
+        searching={Boolean(search)}
+      />
       {capped && (
         <p className="text-xs text-warn">
           Showing the first {templates.length} files — there are more. Delete the ones nobody uses.

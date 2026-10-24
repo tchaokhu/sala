@@ -5,8 +5,8 @@
 // list itself is bounded — a limit and a keyset cursor — because Properties
 // only ever accumulate.
 //
-// The filter and the cursor live in the URL, so a page is shareable, the back
-// button works, and none of it needs client-side state.
+// The filter, search, sort and cursor live in the URL, so a page is shareable,
+// the back button works, and none of it needs client-side state.
 
 import Link from 'next/link'
 import { ChevronRight, ChevronsLeft, Plus } from 'lucide-react'
@@ -16,12 +16,16 @@ import {
   isPropertyStatus,
   listProperties,
   PAGE_SIZE,
+  PROPERTY_SORT_KEYS,
   PROPERTY_STATUSES,
   type PropertyStatus,
 } from '@/lib/properties'
+import { listHref, parseSort } from '@/lib/list-sort'
+import { searchTerm } from '@/lib/search'
 import { PropertyTable } from '@/components/PropertyTable'
 import { PageHeader } from '@/components/PageHeader'
 import { FilterChip, PagerLink } from '@/components/ListControls'
+import { SearchForm } from '@/components/SearchForm'
 import { STATUS_LABELS } from '@/components/StatusPill'
 
 export default async function PropertiesPage({
@@ -33,10 +37,14 @@ export default async function PropertiesPage({
     status?: string
     cursor?: string
     posted?: string
+    q?: string
+    sort?: string
   }>
 }) {
   const { slug } = await params
-  const { status: rawStatus, cursor, posted } = await searchParams
+  const { status: rawStatus, cursor, posted, q, sort: rawSort } = await searchParams
+  const search = searchTerm(q)
+  const sort = parseSort(rawSort, PROPERTY_SORT_KEYS)
 
   // Anything unrecognised in the query string is dropped rather than sent to
   // the database — the same reflex as never taking the Org from a request.
@@ -53,20 +61,23 @@ export default async function PropertiesPage({
   // Independent of each other, so they go together rather than in sequence.
   const [counts, page] = await Promise.all([
     getPropertyCounts(org.id),
-    listProperties(org.id, { status: postedNowhere ? null : status, cursor, postedNowhere }),
+    listProperties(org.id, { status: postedNowhere ? null : status, search, sort, cursor, postedNowhere }),
   ])
 
   const base = `/o/${slug}/properties`
-
-  /** Every list link is built the same way, so the cursor can be appended
-   *  without guessing whether a `?` is already there. */
-  function link(opts: { status?: PropertyStatus | null; nowhere?: boolean; cursor?: string } = {}) {
-    const q = new URLSearchParams()
-    if (opts.status) q.set('status', opts.status)
-    if (opts.nowhere) q.set('posted', 'nowhere')
-    if (opts.cursor) q.set('cursor', opts.cursor)
-    const qs = q.toString()
-    return qs ? `${base}?${qs}` : base
+  // The page's parameters as they stand. A chip changes the filter and keeps
+  // the search and sort; the pager adds a cursor to all of it.
+  const list = {
+    status: postedNowhere ? undefined : (status ?? undefined),
+    posted: postedNowhere ? 'nowhere' : undefined,
+    q: search,
+    sort: sort ? rawSort : undefined,
+  }
+  function link(opts: { status?: PropertyStatus | null; nowhere?: boolean } = {}) {
+    return listHref(base, list, {
+      status: opts.status ?? undefined,
+      posted: opts.nowhere ? 'nowhere' : undefined,
+    })
   }
   const showing = counts.total === 0 ? 0 : page.rows.length
   // What the number on screen is a fraction of: the filtered count when a
@@ -122,7 +133,15 @@ export default async function PropertiesPage({
         />
       </nav>
 
-      <PropertyTable rows={page.rows} slug={slug} newHref={`${base}/new`} />
+      <SearchForm base={base} params={list} placeholder="Search by title or room number" />
+
+      <PropertyTable
+        rows={page.rows}
+        slug={slug}
+        newHref={`${base}/new`}
+        sort={{ base, params: list, current: sort }}
+        searching={Boolean(search)}
+      />
 
       {/* Both controls are always drawn, disabled when there is nowhere to go:
           a pager that grows and shrinks moves the row above it. Keyset paging
@@ -132,8 +151,15 @@ export default async function PropertiesPage({
         <span>
           {showing > 0 ? (
             <>
-              Showing <span className="tabular font-semibold text-ink">{showing}</span> of{' '}
-              <span className="tabular font-semibold text-ink">{matching}</span>
+              Showing <span className="tabular font-semibold text-ink">{showing}</span>
+              {/* The chip counts know nothing of the search, so a searched page
+                  says only what is on it. */}
+              {!search && (
+                <>
+                  {' '}
+                  of <span className="tabular font-semibold text-ink">{matching}</span>
+                </>
+              )}
             </>
           ) : (
             'Nothing to show'
@@ -141,13 +167,13 @@ export default async function PropertiesPage({
         </span>
         <div className="flex items-center gap-2">
           <PagerLink
-            href={link({ status, nowhere: postedNowhere })}
+            href={listHref(base, list)}
             disabled={!cursor}
             icon={ChevronsLeft}
             label="First page"
           />
           <PagerLink
-            href={link({ status, nowhere: postedNowhere, cursor: page.nextCursor ?? undefined })}
+            href={listHref(base, list, { cursor: page.nextCursor })}
             disabled={!page.nextCursor}
             icon={ChevronRight}
             iconSide="right"

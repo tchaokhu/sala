@@ -2,7 +2,7 @@
 // each, laid out like the Buildings list. Everything else about a person — the
 // note, the Properties by name, editing — is on their own page.
 //
-// Search and cursor live in the URL, like the Buildings and Property lists, so
+// Search, sort and cursor live in the URL, like the Buildings and Property lists, so
 // the page is shareable and the back button works. The search matches the phone
 // number as well as the name, because that is what an agent has in front of them
 // when they go looking, and what tells two people with one name apart.
@@ -17,14 +17,17 @@ import {
   MessageCircle,
   Pencil,
   Plus,
-  Search,
 } from 'lucide-react'
 import { requireMember } from '@/lib/supabase-server'
-import { listOwners, OWNERS_PAGE_SIZE } from '@/lib/owners'
+import { listOwners, OWNER_SORT_KEYS, OWNERS_PAGE_SIZE } from '@/lib/owners'
+import { listHref, parseSort } from '@/lib/list-sort'
+import { searchTerm } from '@/lib/search'
 import { PageHeader } from '@/components/PageHeader'
 import { PagerLink } from '@/components/ListControls'
+import { SearchForm } from '@/components/SearchForm'
+import { SortHeader, type SortLinks } from '@/components/SortHeader'
 import { TableFrame } from '@/components/TableFrame'
-import { HEAD_CELL, ROW_LINK, SEARCH_INPUT } from '@/components/styles'
+import { HEAD_CELL, ROW_LINK } from '@/components/styles'
 import { DeleteOwnerForm } from './owner-forms'
 
 export default async function OwnersPage({
@@ -32,16 +35,19 @@ export default async function OwnersPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>
-  searchParams: Promise<{ q?: string; cursor?: string }>
+  searchParams: Promise<{ q?: string; sort?: string; cursor?: string }>
 }) {
   const { slug } = await params
-  const { q, cursor } = await searchParams
+  const { q, sort: rawSort, cursor } = await searchParams
+  const search = searchTerm(q)
+  const sort = parseSort(rawSort, OWNER_SORT_KEYS)
 
   const org = await requireMember(slug)
-  const page = await listOwners(org.id, { search: q, cursor })
+  const page = await listOwners(org.id, { search, sort, cursor })
 
   const base = `/o/${slug}/owners`
-  const search = (q ?? '').trim()
+  const list = { q: search, sort: sort ? rawSort : undefined }
+  const sortLinks: SortLinks = { base, params: list, current: sort }
 
   return (
     <div className="flex flex-col gap-6">
@@ -59,35 +65,7 @@ export default async function OwnersPage({
         }
       />
 
-      {/* A form, not a controlled input: the search term is a location. */}
-      <form action={base} className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 sm:max-w-xs">
-          <Search
-            size={16}
-            aria-hidden
-            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted"
-          />
-          <input
-            type="search"
-            name="q"
-            defaultValue={search}
-            placeholder="Search by name or phone"
-            aria-label="Search Owners by name or phone"
-            className={`${SEARCH_INPUT} w-full pl-9`}
-          />
-        </div>
-        <button
-          type="submit"
-          className="rounded-lg border border-border px-3 py-2 text-sm transition-colors hover:text-ink"
-        >
-          Search
-        </button>
-        {search && (
-          <Link href={base} className="text-sm text-muted transition-colors hover:text-ink">
-            Clear search
-          </Link>
-        )}
-      </form>
+      <SearchForm base={base} params={list} placeholder="Search Owners by name or phone" />
 
       {page.rows.length === 0 ? (
         <div className="rounded-xl border border-dashed border-border bg-surface p-8 text-center">
@@ -110,8 +88,8 @@ export default async function OwnersPage({
           minWidth="min-w-[44rem]"
           head={
             <>
-              <th scope="col" className={HEAD_CELL}>Owner</th>
-              <th scope="col" className={HEAD_CELL}>Phone</th>
+              <SortHeader label="Owner" sortKey="name" sort={sortLinks} />
+              <SortHeader label="Phone" sortKey="phone" sort={sortLinks} />
               <th scope="col" className={HEAD_CELL}>Contact</th>
               <th scope="col" className={`${HEAD_CELL} text-right`}>Properties</th>
               <th scope="col" className={`${HEAD_CELL} text-right`}>Manage</th>
@@ -187,16 +165,13 @@ export default async function OwnersPage({
         </span>
         <div className="flex items-center gap-2">
           <PagerLink
-            href={search ? `${base}?q=${encodeURIComponent(search)}` : base}
+            href={listHref(base, list)}
             disabled={!cursor}
             icon={ChevronsLeft}
             label="First page"
           />
           <PagerLink
-            href={`${base}?${new URLSearchParams({
-              ...(search ? { q: search } : {}),
-              cursor: page.nextCursor ?? '',
-            })}`}
+            href={listHref(base, list, { cursor: page.nextCursor })}
             disabled={!page.nextCursor}
             icon={ChevronRight}
             iconSide="right"

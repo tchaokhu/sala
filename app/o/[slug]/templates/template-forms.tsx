@@ -11,6 +11,7 @@ import { BUTTON, Field, INPUT, Notice, PRIMARY_BUTTON, useFormAction } from '@/c
 import { ConfirmAction } from '@/components/ConfirmAction'
 import { Dialog } from '@/components/Dialog'
 import { TableFrame } from '@/components/TableFrame'
+import { SortHeader, type SortLinks } from '@/components/SortHeader'
 import { HEAD_CELL, PANEL, ROW_LINK } from '@/components/styles'
 import { formatDateThai, formatSize } from '@/lib/format'
 import { mb } from '@/lib/property-input'
@@ -68,12 +69,23 @@ export function TemplateLibrary({
   slug,
   templates,
   rentalId,
+  sort,
+  searching = false,
 }: {
   slug: string
   templates: ShownTemplate[]
   /** Arrived from a Rental: Fill fills from it. */
   rentalId: string | null
+  sort: SortLinks
+  searching?: boolean
 }) {
+  if (templates.length === 0 && searching) {
+    return (
+      <p className="rounded-xl border border-dashed border-border bg-surface p-6 text-center text-sm text-muted">
+        No templates found. Try another word, or clear the search.
+      </p>
+    )
+  }
   if (templates.length === 0) {
     return (
       <p className="rounded-xl border border-dashed border-border bg-surface p-6 text-center text-sm text-muted">
@@ -90,11 +102,11 @@ export function TemplateLibrary({
       minWidth="min-w-[44rem]"
       head={
         <>
-          <th scope="col" className={HEAD_CELL}>Title</th>
-          <th scope="col" className={HEAD_CELL}>Category</th>
-          <th scope="col" className={HEAD_CELL}>File</th>
-          <th scope="col" className={`${HEAD_CELL} text-right`}>Size</th>
-          <th scope="col" className={HEAD_CELL}>Added</th>
+          <SortHeader label="Title" sortKey="title" sort={sort} />
+          <SortHeader label="Category" sortKey="category" sort={sort} />
+          <SortHeader label="File" sortKey="file" sort={sort} />
+          <SortHeader label="Size" sortKey="size" sort={sort} align="right" />
+          <SortHeader label="Added" sortKey="added" sort={sort} />
           <th scope="col" className={`${HEAD_CELL} text-right`}>Manage</th>
         </>
       }

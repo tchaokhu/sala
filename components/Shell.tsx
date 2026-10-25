@@ -85,14 +85,22 @@ export function Shell({
           panel in the product — a tile, a form, the table — is a surface card
           drawn on that ground, and nesting surface inside surface would flatten
           all of them at once. */}
-      <div className="flex min-h-full flex-1 overflow-hidden border-border bg-bg shadow-card sm:rounded-2xl sm:border">
-        <Sidebar
-          org={org}
-          base={base}
-          pathname={pathname}
-          isSuperadmin={isSuperadmin}
-          className="hidden w-60 shrink-0 border-r border-border bg-surface lg:flex"
-        />
+      {/* overflow-clip, not overflow-hidden: hidden makes this card a scroll
+          container, and the sidebar would then stick to the card — which never
+          scrolls — instead of the window. */}
+      <div className="flex min-h-full flex-1 overflow-clip border-border bg-bg shadow-card sm:rounded-2xl sm:border">
+        {/* The wrapper paints the sidebar's column the full height of the card;
+            the menu inside stays put while the page scrolls. Its height leaves
+            out the lg:p-4 around the card so Log out is on screen from the top. */}
+        <div className="hidden w-60 shrink-0 border-r border-border bg-surface lg:block">
+          <Sidebar
+            org={org}
+            base={base}
+            pathname={pathname}
+            isSuperadmin={isSuperadmin}
+            className="sticky top-0 h-[calc(100dvh-2rem)]"
+          />
+        </div>
 
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border px-4 lg:px-8">

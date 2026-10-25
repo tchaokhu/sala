@@ -281,7 +281,7 @@ export function composePropertyTitle(
 // the bytes have crossed the network. These are the same limits said early,
 // naming the number (CLAUDE.md: errors say what to do next).
 
-export const MAX_IMAGES = 8
+export const MAX_IMAGES = 20
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 export const MAX_IMAGES_TOTAL_BYTES = 20 * 1024 * 1024
 

@@ -110,19 +110,18 @@ export default async function PropertyPage({
         readOnly={!editing}
       />
 
-      {/* Its own form for the same reason as the delete one below: ticking a
-          channel posts to a different action, and it should not be able to fail
-          on an unrelated field in the form above. */}
-      <fieldset disabled={!editing} className="contents">
-        <PostingChecklist
-          slug={slug}
-          propertyId={property.id}
-          platforms={platforms.options}
-          capped={platforms.capped}
-          current={postings}
-          today={todayBangkok()}
-        />
-      </fieldset>
+      {/* Not part of the form above: a channel is added, changed or removed in
+          its own dialog and saved there, through a different action, so it can
+          neither fail on an unrelated field nor need a second save button here. */}
+      <PostingChecklist
+        slug={slug}
+        propertyId={property.id}
+        platforms={platforms.options}
+        capped={platforms.capped}
+        current={postings}
+        today={todayBangkok()}
+        readOnly={!editing}
+      />
 
       {/* Its own form below the edit one rather than a button inside it: the two
           post to different actions, and a nested <form> is not a thing. */}

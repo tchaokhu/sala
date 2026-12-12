@@ -87,11 +87,14 @@ ADR 0002 are the shape of that; these are the rules that keep it true.
   the session plus the URL slug, and a caller without a Membership there is
   refused. An `org_id` arriving in a request body or form field is a bug.
 - **Writes go through Server Actions**, each beginning by establishing
-  Membership. Three exceptions exist, each with an ADR: the nightly job and the
-  Inquiry intake webhook (ADR 0002), and the Superadmin console (ADR 0006). A
-  fourth needs an ADR too.
+  Membership. Four exceptions exist, each with an ADR: the nightly job and the
+  Inquiry intake webhook (ADR 0002), the Superadmin console (ADR 0006), and the
+  Facebook Page poster in `supabase/functions/fb-post/` (ADR 0018). A fifth
+  needs an ADR too.
 - **The service role key belongs to the cron job and `app/admin/`.** It never
-  reaches any other request handler, any other Server Action, or the browser. It
+  reaches any other request handler, any other Server Action, or the browser.
+  The one Edge Function that holds it, `fb-post`, runs outside the Next app and
+  acts only on a pending job row (ADR 0018). It
   lives in `lib/supabase-admin.ts`, which is `server-only`;
   `tests/no-service-role-leak.test.ts` fails the build if it is imported from
   anywhere else. Any further use of it is wrong until argued otherwise.

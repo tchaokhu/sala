@@ -1,0 +1,68 @@
+# Posting a Property to the Facebook Page
+
+How an agent publishes an approved room post through the `fb-post` Edge
+Function (ADR 0018). Nothing here runs until a person has approved the exact
+text, comment and photo order.
+
+## One-time setup (done by a person, not an agent)
+
+Supabase → Edge Functions → Secrets:
+
+| Secret | What it is |
+| --- | --- |
+| `FB_PAGE_TOKEN` | Long-lived Page access token for the Org's Page. Never pasted into a chat, an issue or a commit. |
+| `FB_PAGE_ORG_ID` | The `orgs.id` that Page belongs to. |
+
+The Org needs an active Platform named `Facebook Page`.
+
+Check the token without posting anything:
+
+```sql
+select net.http_post(
+  url     := 'https://<project-ref>.supabase.co/functions/v1/fb-post',
+  body    := '{"action":"check"}'::jsonb,
+  headers := '{"Content-Type":"application/json"}'::jsonb
+);
+-- then, a few seconds later, with the id that returned:
+select status_code, content from net._http_response where id = <request id>;
+```
+
+A good answer names the Page. An error names what is wrong (expired token,
+missing permission) and never contains the token.
+
+## Publishing one approved post
+
+1. Queue it. `image_paths` are entries of `properties.images`, cover first, at
+   most ten; anything the Property does not list is dropped.
+
+   ```sql
+   insert into fb_post_jobs (org_id, property_id, message, comment, image_paths)
+   values ('<org id>', '<property id>', '<Thai post>', '<English comment>',
+           array['<org>/<property>/8.png', '<org>/<property>/0.jpg'])
+   returning id;
+   ```
+
+2. Run it:
+
+   ```sql
+   select net.http_post(
+     url     := 'https://<project-ref>.supabase.co/functions/v1/fb-post',
+     body    := jsonb_build_object('job_id', '<job id>'),
+     headers := '{"Content-Type":"application/json"}'::jsonb,
+     timeout_milliseconds := 60000
+   );
+   ```
+
+3. Read the result from the job, not from `net._http_response` alone:
+
+   ```sql
+   select status, fb_post_id, post_url, error from fb_post_jobs where id = '<job id>';
+   ```
+
+   - `done`: posted. `post_url` is saved on the Property's Posting. `error`, if
+     set, says the comment or the Posting did not go through.
+   - `error` with `fb_post_id` set: **the post is live.** Do not queue it again.
+   - `error` without `fb_post_id`: nothing was posted. Fix the cause and queue
+     a new job.
+   - `running` for more than a couple of minutes: the call timed out; check the
+     Page before doing anything else.

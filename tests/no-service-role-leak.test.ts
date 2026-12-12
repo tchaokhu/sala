@@ -41,9 +41,20 @@ const ALLOWED_IMPORTERS = ['app/admin/', ADMIN_CLIENT]
  *  from this list once the cutover in ADR 0003 is done and the old project is
  *  archived — at that point nothing needs it again.
  *
+ *  `supabase/functions/fb-post/index.ts` — the Page poster (ADR 0018). It runs
+ *  on Supabase's Edge runtime, not in the Next app, so no request to Sala can
+ *  import it. It is called by pg_net from inside the database with no session,
+ *  and it has to sign Storage URLs for Facebook to fetch and write a Posting
+ *  after the Page accepts the post. It acts only on a pending job a Member of
+ *  the Page's Org created, and refuses any other Org's.
+ *
  *  Named by exact path, not by a `scripts/` prefix: the next script to want
  *  this should have to add itself here and say why. */
-const ALLOWED_SCRIPTS = ['scripts/purge-deleted-orgs.mjs', 'scripts/etl-cozy-keys.mjs']
+const ALLOWED_SCRIPTS = [
+  'scripts/purge-deleted-orgs.mjs',
+  'scripts/etl-cozy-keys.mjs',
+  'supabase/functions/fb-post/index.ts',
+]
 
 async function sourceFiles(dir = ROOT): Promise<string[]> {
   const out: string[] = []

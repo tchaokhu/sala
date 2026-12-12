@@ -12,6 +12,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Deno code for Supabase Edge Functions (ADR 0018): npm:/jsr: imports and
+    // Deno globals that neither the Next type checker nor this config knows.
+    "supabase/functions/**",
   ]),
 ]);
 

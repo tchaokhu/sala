@@ -29,9 +29,10 @@ function env(name: string): string {
   return value
 }
 
-// Paths a signed-out visitor may reach: the sign-in page and the magic-link
-// callback that establishes the session in the first place.
-const PUBLIC_PREFIXES = ['/login', '/auth']
+// Paths a signed-out visitor may reach: the sign-in page, the magic-link
+// callback that establishes the session in the first place, and the static
+// privacy policy that Meta requires for The Cozy Keys' Page-posting app.
+const PUBLIC_PREFIXES = ['/login', '/auth', '/privacy']
 
 export async function updateSession(request: NextRequest) {
   let response = NextResponse.next({ request })

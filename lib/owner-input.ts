@@ -25,6 +25,13 @@ export interface OwnerValues {
   line_id: string | null
   facebook_url: string | null
   note: string | null
+  /** What a contract needs (0026). Optional: most Owners are added long
+   *  before there is a contract to fill. Never logged or listed (CLAUDE.md). */
+  id_card: string | null
+  address: string | null
+  bank_name: string | null
+  bank_account_no: string | null
+  bank_account_name: string | null
 }
 
 /**
@@ -71,6 +78,11 @@ export function parseOwnerForm(form: { get(name: string): unknown }): Parsed<Own
       line_id: cleanText(form.get('line_id'), 100) || null,
       facebook_url,
       note: cleanText(form.get('note'), MAX_OWNER_NOTE) || null,
+      id_card: cleanText(form.get('id_card'), 40) || null,
+      address: cleanText(form.get('address'), 500) || null,
+      bank_name: cleanText(form.get('bank_name'), 100) || null,
+      bank_account_no: cleanText(form.get('bank_account_no'), 40) || null,
+      bank_account_name: cleanText(form.get('bank_account_name'), 200) || null,
     },
   }
 }

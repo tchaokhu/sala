@@ -8,6 +8,7 @@ import { resolveSort, type ResolvedSort } from './cursor'
 import type { SortState } from './list-sort'
 import { ilikeAny } from './search'
 import type { TemplateCategory } from './template-input'
+import { isContractKind, type ContractKind } from './contract-pack'
 
 export interface DocumentTemplate {
   id: string
@@ -17,6 +18,8 @@ export interface DocumentTemplate {
   sizeBytes: number
   createdAt: string
   storagePath: string
+  /** The kind of contract Make contract ticks it for (ADR 0019), or null. */
+  contractKind: ContractKind | null
 }
 
 export const TEMPLATES_LIMIT = 200
@@ -40,7 +43,7 @@ export async function listTemplates(
   const supabase = await createClient()
   let query = supabase
     .from('document_templates')
-    .select('id, category, title, file_name, size_bytes, created_at, storage_path')
+    .select('id, category, title, file_name, size_bytes, created_at, storage_path, contract_kind')
     .eq('org_id', orgId)
   if (opts.search) query = query.or(ilikeAny(['title', 'file_name'], opts.search))
   const { data, error } = await query
@@ -59,6 +62,7 @@ export async function listTemplates(
     size_bytes: number
     created_at: string
     storage_path: string
+    contract_kind: string | null
   }[]
   return {
     templates: rows.slice(0, TEMPLATES_LIMIT).map((r) => ({
@@ -69,6 +73,7 @@ export async function listTemplates(
       sizeBytes: Number(r.size_bytes),
       createdAt: r.created_at,
       storagePath: r.storage_path,
+      contractKind: isContractKind(r.contract_kind) ? r.contract_kind : null,
     })),
     capped: rows.length > TEMPLATES_LIMIT,
   }

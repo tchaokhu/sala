@@ -16,15 +16,33 @@ export interface TagSource {
   /** Bangkok today, YYYY-MM-DD — the contract date until someone changes it. */
   today: string
   orgName?: string | null
-  rental?: { startDate: string; endDate: string; monthlyRent: number; deposit: number } | null
+  rental?: {
+    startDate: string
+    endDate: string
+    monthlyRent: number
+    deposit: number
+    /** Only when the Org brokered it; a Rental it merely administers has none. */
+    commission?: number | null
+    rentDueDay?: number | null
+  } | null
   tenant?: {
     name: string
     phone: string | null
     idCard: string | null
+    idType?: TenantIdType | null
+    nationality?: string | null
     address: string | null
     emergencyContact: string | null
   } | null
-  property?: { title: string; roomNumber: string | null; floor: number | null } | null
+  property?: {
+    title: string
+    roomNumber: string | null
+    floor: number | null
+    propertyType?: string | null
+    areaSqm?: number | null
+    bedrooms?: number | null
+    bathrooms?: number | null
+  } | null
   building?: {
     name: string
     nameEn: string | null
@@ -33,7 +51,44 @@ export interface TagSource {
     province: string
     postcode: string
   } | null
-  owner?: { name: string; phone: string | null } | null
+  owner?: {
+    name: string
+    phone: string | null
+    idCard?: string | null
+    address?: string | null
+    bankName?: string | null
+    bankAccountNo?: string | null
+    bankAccountName?: string | null
+  } | null
+}
+
+/** `tenants.id_type` (0026). */
+export const TENANT_ID_TYPES = ['thai_id', 'passport', 'other'] as const
+export type TenantIdType = (typeof TENANT_ID_TYPES)[number]
+
+export const TENANT_ID_TYPE_LABELS: Record<TenantIdType, string> = {
+  thai_id: 'Thai ID card',
+  passport: 'Passport',
+  other: 'Other',
+}
+
+/** What a contract prints for the kind of document, in each language. */
+const ID_TYPE_WORDS: Record<TenantIdType, { th: string; en: string }> = {
+  thai_id: { th: 'บัตรประจำตัวประชาชน', en: 'Thai ID card' },
+  passport: { th: 'หนังสือเดินทาง', en: 'Passport' },
+  other: { th: 'เอกสารแสดงตน', en: 'Identity document' },
+}
+
+const PROPERTY_TYPE_WORDS: Record<string, { th: string; en: string }> = {
+  condo: { th: 'ห้องชุด', en: 'Condominium unit' },
+  house: { th: 'บ้าน', en: 'House' },
+  townhome: { th: 'ทาวน์โฮม', en: 'Townhome' },
+}
+
+/** `{n}` with no decimals when there are none: 30, 30.5. */
+function plainNumber(n: number | null | undefined): string | null {
+  if (n === null || n === undefined) return null
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)))
 }
 
 export interface TagDef {
@@ -197,19 +252,60 @@ export const TEMPLATE_TAGS: TagDef[] = [
   // The first month, paid in advance on signing — the rent, until someone
   // changes it on the form.
   ...moneyTags('advance_rent', 'Advance rent', (s) => s.rental?.monthlyRent),
+  ...moneyTags('commission', 'Commission', (s) => s.rental?.commission),
+  {
+    tag: 'rent_due_day',
+    label: 'Rent due day',
+    example: '5',
+    get: (s) => (s.rental?.rentDueDay ? String(s.rental.rentDueDay) : null),
+  },
 
   { tag: 'tenant_name', label: 'Tenant', example: 'สมชาย ใจดี', get: (s) => s.tenant?.name },
   { tag: 'tenant_phone', label: 'Tenant phone', example: '081-234-5678', get: (s) => s.tenant?.phone },
   { tag: 'tenant_id_card', label: 'Tenant ID card / passport', example: '1-2345-67890-12-3', get: (s) => s.tenant?.idCard },
+  {
+    tag: 'tenant_id_type',
+    label: 'Tenant ID type',
+    example: 'หนังสือเดินทาง',
+    get: (s) => (s.tenant?.idType ? ID_TYPE_WORDS[s.tenant.idType].th : null),
+  },
+  {
+    tag: 'tenant_id_type_en',
+    label: 'Tenant ID type (English)',
+    example: 'Passport',
+    get: (s) => (s.tenant?.idType ? ID_TYPE_WORDS[s.tenant.idType].en : null),
+  },
+  { tag: 'tenant_nationality', label: 'Tenant nationality', example: 'Korean', get: (s) => s.tenant?.nationality },
   { tag: 'tenant_address', label: 'Tenant address', example: '99/1 ถ.สุขุมวิท …', get: (s) => s.tenant?.address },
   { tag: 'emergency_contact', label: 'Emergency contact', example: 'สมหญิง 089-…', get: (s) => s.tenant?.emergencyContact },
 
   { tag: 'owner_name', label: 'Owner', example: 'วิชัย มั่งมี', get: (s) => s.owner?.name },
   { tag: 'owner_phone', label: 'Owner phone', example: '082-…', get: (s) => s.owner?.phone },
+  { tag: 'owner_id_card', label: 'Owner ID card', example: '3-1001-00123-45-6', get: (s) => s.owner?.idCard },
+  { tag: 'owner_address', label: 'Owner address', example: '12 ม.3 ต.ทุ่งสุขลา …', get: (s) => s.owner?.address },
+  { tag: 'owner_bank_name', label: 'Owner bank', example: 'กสิกรไทย', get: (s) => s.owner?.bankName },
+  { tag: 'owner_bank_account', label: 'Owner account number', example: '012-3-45678-9', get: (s) => s.owner?.bankAccountNo },
+  { tag: 'owner_bank_account_name', label: 'Owner account name', example: 'วิชัย มั่งมี', get: (s) => s.owner?.bankAccountName },
 
   { tag: 'property_title', label: 'Property', example: 'Lumpini Park Rama 9 12/34', get: (s) => s.property?.title },
   { tag: 'room_number', label: 'Room number', example: '12/34', get: (s) => s.property?.roomNumber },
   { tag: 'floor', label: 'Floor', example: '8', get: (s) => (s.property?.floor == null ? null : String(s.property.floor)) },
+  {
+    tag: 'property_type',
+    label: 'Property type',
+    example: 'ห้องชุด',
+    get: (s) => (s.property?.propertyType ? PROPERTY_TYPE_WORDS[s.property.propertyType]?.th : null),
+  },
+  {
+    tag: 'property_type_en',
+    label: 'Property type (English)',
+    example: 'Condominium unit',
+    get: (s) => (s.property?.propertyType ? PROPERTY_TYPE_WORDS[s.property.propertyType]?.en : null),
+  },
+  // 0 is the column's default, not a measurement: left blank.
+  { tag: 'area_sqm', label: 'Area (sq m)', example: '30', get: (s) => (s.property?.areaSqm ? plainNumber(s.property.areaSqm) : null) },
+  { tag: 'bedrooms', label: 'Bedrooms', example: '1', get: (s) => plainNumber(s.property?.bedrooms) },
+  { tag: 'bathrooms', label: 'Bathrooms', example: '1', get: (s) => plainNumber(s.property?.bathrooms) },
   { tag: 'building_name', label: 'Building', example: 'ลุมพินี พาร์ค พระราม 9', get: (s) => s.building?.name },
   { tag: 'building_name_en', label: 'Building (English)', example: 'Lumpini Park Rama 9', get: (s) => s.building?.nameEn },
   { tag: 'building_subdistrict', label: 'Building subdistrict', example: 'บางกะปิ', get: (s) => s.building?.subdistrict },

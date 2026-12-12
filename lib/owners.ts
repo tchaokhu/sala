@@ -76,6 +76,17 @@ export interface OwnerRow extends OwnerOption {
   propertyCount: number
 }
 
+/** One Owner on their own page: the row plus the identity and bank details a
+ *  contract needs (0026). Only `getOwner` reads these — never the list, the
+ *  picker or anything logged (CLAUDE.md). */
+export interface OwnerDetail extends OwnerRow {
+  idCard: string | null
+  address: string | null
+  bankName: string | null
+  bankAccountNo: string | null
+  bankAccountName: string | null
+}
+
 export interface OwnerPage {
   rows: OwnerRow[]
   nextCursor: string | null
@@ -150,11 +161,13 @@ export async function listOwners(
 }
 
 /** One Owner in full, for their page. Null when it is not this Org's. */
-export async function getOwner(orgId: string, ownerId: string): Promise<OwnerRow | null> {
+export async function getOwner(orgId: string, ownerId: string): Promise<OwnerDetail | null> {
   const supabase = await createClient()
   const { data, error } = await supabase
     .from('owners')
-    .select('id, name, phone, email, line_id, facebook_url, note, properties(count)')
+    .select(
+      'id, name, phone, email, line_id, facebook_url, note, id_card, address, bank_name, bank_account_no, bank_account_name, properties(count)',
+    )
     .eq('id', ownerId)
     .eq('org_id', orgId)
     .maybeSingle()
@@ -168,6 +181,11 @@ export async function getOwner(orgId: string, ownerId: string): Promise<OwnerRow
     line_id: string | null
     facebook_url: string | null
     note: string | null
+    id_card: string | null
+    address: string | null
+    bank_name: string | null
+    bank_account_no: string | null
+    bank_account_name: string | null
     properties: { count: number }[] | null
   }
   return {
@@ -178,6 +196,11 @@ export async function getOwner(orgId: string, ownerId: string): Promise<OwnerRow
     lineId: o.line_id,
     facebookUrl: o.facebook_url,
     note: o.note,
+    idCard: o.id_card,
+    address: o.address,
+    bankName: o.bank_name,
+    bankAccountNo: o.bank_account_no,
+    bankAccountName: o.bank_account_name,
     propertyCount: o.properties?.[0]?.count ?? 0,
   }
 }

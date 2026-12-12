@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation'
 import { flash } from '@/lib/flash'
 import { createClient, currentUser, requireMember } from '@/lib/supabase-server'
 import { cleanText } from '@/lib/validate'
+import { isContractKind, type ContractKind } from '@/lib/contract-pack'
 import { documentExtension, documentFileName } from '@/lib/document-input'
 import { DOCS_BUCKET, discardDocuments } from '@/lib/rental-documents'
 import { parseTemplateForm, validateTemplateFiles } from '@/lib/template-input'
@@ -106,14 +107,33 @@ export async function updateTemplate(formData: FormData): Promise<ActionResult> 
   const parsed = parseTemplateForm(formData)
   if (!parsed.ok) return parsed
 
+  // "Default for" (ADR 0019) is offered only for a Word file, so it is only
+  // read when the dialog sent it. One template per kind: the one it replaces
+  // is cleared first, and the unique index catches a race.
+  const rawKind = formData.has('contract_kind') ? cleanText(formData.get('contract_kind'), 40) : undefined
+  if (rawKind && !isContractKind(rawKind)) return { ok: false, message: 'Choose the default from the list.' }
+  const kind = rawKind === undefined ? undefined : rawKind ? (rawKind as ContractKind) : null
+
   const supabase = await createClient()
+  if (kind) {
+    const { error: clearError } = await supabase
+      .from('document_templates')
+      .update({ contract_kind: null })
+      .eq('org_id', org.id)
+      .eq('contract_kind', kind)
+      .neq('id', id)
+    if (clearError) return failed('Saving the template', clearError)
+  }
   const { data, error } = await supabase
     .from('document_templates')
-    .update(parsed.values)
+    .update(kind === undefined ? parsed.values : { ...parsed.values, contract_kind: kind })
     .eq('id', id)
     .eq('org_id', org.id)
     .select('id')
     .maybeSingle()
+  if ((error as { code?: string } | null)?.code === '23505') {
+    return { ok: false, message: 'Another template became the default for that at the same time. Reload the page and try again.' }
+  }
   if (error) return failed('Saving the template', error)
   if (!data) return NOT_FOUND
 

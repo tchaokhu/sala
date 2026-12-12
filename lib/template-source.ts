@@ -7,7 +7,7 @@ import 'server-only'
 import { createClient } from './supabase-server'
 import { DOCS_BUCKET } from './rental-documents'
 import { embeddedOne } from './properties'
-import type { TagSource } from './template-tags'
+import type { TagSource, TenantIdType } from './template-tags'
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
@@ -74,6 +74,10 @@ interface PropertyRecord {
   title: string
   room_number: string | null
   floor: number | null
+  property_type: string
+  area_sqm: number | string | null
+  bedrooms: number | null
+  bathrooms: number | null
   buildings: One<{
     name: string
     name_en: string | null
@@ -82,18 +86,39 @@ interface PropertyRecord {
     province: string
     postcode: string
   }>
-  owners: One<{ name: string; phone: string | null }>
+  owners: One<{
+    id: string
+    name: string
+    phone: string | null
+    id_card: string | null
+    address: string | null
+    bank_name: string | null
+    bank_account_no: string | null
+    bank_account_name: string | null
+  }>
 }
 
+// The Owner's identity and bank columns (0026) are read here, for a contract,
+// and on the Owner's own page — never by a list.
 const PROPERTY_COLUMNS =
-  'id, title, room_number, floor, ' +
-  'buildings(name, name_en, subdistrict, district, province, postcode), owners(name, phone)'
+  'id, title, room_number, floor, property_type, area_sqm, bedrooms, bathrooms, ' +
+  'buildings(name, name_en, subdistrict, district, province, postcode), ' +
+  'owners(id, name, phone, id_card, address, bank_name, bank_account_no, bank_account_name)'
 
-function propertyFacts(p: PropertyRecord): Pick<TagSource, 'property' | 'building' | 'owner'> {
+function propertyFacts(p: PropertyRecord): Pick<TagSource, 'property' | 'building' | 'owner'> & { ownerId: string | null } {
   const b = embeddedOne(p.buildings)
   const o = embeddedOne(p.owners)
   return {
-    property: { title: p.title, roomNumber: p.room_number, floor: p.floor },
+    ownerId: o?.id ?? null,
+    property: {
+      title: p.title,
+      roomNumber: p.room_number,
+      floor: p.floor,
+      propertyType: p.property_type,
+      areaSqm: p.area_sqm === null ? null : Number(p.area_sqm),
+      bedrooms: p.bedrooms,
+      bathrooms: p.bathrooms,
+    },
     building: b && {
       name: b.name,
       nameEn: b.name_en,
@@ -102,11 +127,26 @@ function propertyFacts(p: PropertyRecord): Pick<TagSource, 'property' | 'buildin
       province: b.province,
       postcode: b.postcode,
     },
-    owner: o && { name: o.name, phone: o.phone },
+    owner: o && {
+      name: o.name,
+      phone: o.phone,
+      idCard: o.id_card,
+      address: o.address,
+      bankName: o.bank_name,
+      bankAccountNo: o.bank_account_no,
+      bankAccountName: o.bank_account_name,
+    },
   }
 }
 
-export type Facts = Omit<TagSource, 'today' | 'orgName'> & { propertyId: string }
+/** The ids alongside the facts are what Make contract saves back to, when it
+ *  is asked to; null where the Rental has no Tenant record or the Property no
+ *  Owner. */
+export type Facts = Omit<TagSource, 'today' | 'orgName'> & {
+  propertyId: string
+  tenantId?: string | null
+  ownerId: string | null
+}
 
 /** Everything a Rental gives: its term and money, its Tenant (the record if
  *  it still exists, the snapshot if not), its Property, Building and Owner. */
@@ -115,8 +155,9 @@ export async function factsFromRental(orgId: string, rentalId: string): Promise<
   const { data, error } = await supabase
     .from('rentals')
     .select(
-      'start_date, end_date, monthly_rent, deposit, tenant_name_snapshot, tenant_phone_snapshot, ' +
-        'tenants(name, phone, id_card, address, emergency_contact), ' +
+      'start_date, end_date, monthly_rent, deposit, commission, rented_by_us, rent_due_day, ' +
+        'tenant_name_snapshot, tenant_phone_snapshot, ' +
+        'tenants(id, name, phone, id_card, id_type, nationality, address, emergency_contact), ' +
         `properties(${PROPERTY_COLUMNS})`,
     )
     .eq('id', rentalId)
@@ -130,18 +171,46 @@ export async function factsFromRental(orgId: string, rentalId: string): Promise<
     end_date: string
     monthly_rent: number
     deposit: number
+    commission: number | string
+    rented_by_us: boolean
+    rent_due_day: number | null
     tenant_name_snapshot: string
     tenant_phone_snapshot: string | null
-    tenants: One<{ name: string; phone: string | null; id_card: string | null; address: string | null; emergency_contact: string | null }>
+    tenants: One<{
+      id: string
+      name: string
+      phone: string | null
+      id_card: string | null
+      id_type: TenantIdType | null
+      nationality: string | null
+      address: string | null
+      emergency_contact: string | null
+    }>
     properties: One<PropertyRecord>
   }
   const t = embeddedOne(r.tenants)
   const p = embeddedOne(r.properties)!
   return {
     propertyId: p.id,
-    rental: { startDate: r.start_date, endDate: r.end_date, monthlyRent: Number(r.monthly_rent), deposit: Number(r.deposit) },
+    tenantId: t?.id ?? null,
+    rental: {
+      startDate: r.start_date,
+      endDate: r.end_date,
+      monthlyRent: Number(r.monthly_rent),
+      deposit: Number(r.deposit),
+      commission: r.rented_by_us ? Number(r.commission) : null,
+      rentDueDay: r.rent_due_day,
+    },
     tenant: t
-      ? { name: t.name, phone: t.phone, idCard: t.id_card, address: t.address, emergencyContact: t.emergency_contact }
+      ? {
+          name: t.name,
+          phone: t.phone,
+          idCard: t.id_card,
+          idType: t.id_type,
+          nationality: t.nationality,
+          address: t.address,
+          emergencyContact: t.emergency_contact,
+        }
       : { name: r.tenant_name_snapshot, phone: r.tenant_phone_snapshot, idCard: null, address: null, emergencyContact: null },
     ...propertyFacts(p),
   }

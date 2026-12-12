@@ -7,7 +7,7 @@ import { Trash2 } from 'lucide-react'
 import { ConfirmAction } from '@/components/ConfirmAction'
 import { Field, INPUT, Notice, PRIMARY_BUTTON, useFormAction } from '@/components/form'
 import { PANEL } from '@/components/styles'
-import type { OwnerRow } from '@/lib/owners'
+import type { OwnerDetail, OwnerRow } from '@/lib/owners'
 import { createOwner, deleteOwner, updateOwner } from './actions'
 
 export function CreateOwnerForm({ slug }: { slug: string }) {
@@ -36,7 +36,7 @@ export function EditOwnerForm({
   readOnly,
 }: {
   slug: string
-  owner: OwnerRow
+  owner: OwnerDetail
   /** View mode: every field shown, none editable, no Save. The browser's own
    *  <fieldset disabled> does it, so nothing inside can be missed. */
   readOnly?: boolean
@@ -106,7 +106,7 @@ export function DeleteOwnerForm({
 }
 
 /** The same fields, for adding and for editing. */
-function Fields({ pending, owner }: { pending: boolean; owner?: OwnerRow }) {
+function Fields({ pending, owner }: { pending: boolean; owner?: OwnerDetail }) {
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="Name" required>
@@ -176,6 +176,68 @@ function Fields({ pending, owner }: { pending: boolean; owner?: OwnerRow }) {
           disabled={pending}
           defaultValue={owner?.note ?? ''}
           placeholder="How they prefer to be contacted, who else to call"
+          className={INPUT}
+        />
+      </Field>
+
+      {/* What a contract prints (ADR 0019). Optional; Make contract can fill
+          them in too. */}
+      <p className="text-sm font-semibold text-ink sm:col-span-2">For contracts</p>
+
+      <Field label="ID card or passport number">
+        <input
+          type="text"
+          name="id_card"
+          maxLength={40}
+          autoComplete="off"
+          disabled={pending}
+          defaultValue={owner?.idCard ?? ''}
+          className={`${INPUT} tabular`}
+        />
+      </Field>
+
+      <Field label="Bank">
+        <input
+          type="text"
+          name="bank_name"
+          maxLength={100}
+          disabled={pending}
+          defaultValue={owner?.bankName ?? ''}
+          placeholder="e.g. Kasikornbank"
+          className={INPUT}
+        />
+      </Field>
+
+      <Field label="Account number">
+        <input
+          type="text"
+          name="bank_account_no"
+          maxLength={40}
+          autoComplete="off"
+          disabled={pending}
+          defaultValue={owner?.bankAccountNo ?? ''}
+          className={`${INPUT} tabular`}
+        />
+      </Field>
+
+      <Field label="Account name">
+        <input
+          type="text"
+          name="bank_account_name"
+          maxLength={200}
+          disabled={pending}
+          defaultValue={owner?.bankAccountName ?? ''}
+          className={INPUT}
+        />
+      </Field>
+
+      <Field label="Address" wide>
+        <textarea
+          name="address"
+          rows={2}
+          maxLength={500}
+          disabled={pending}
+          defaultValue={owner?.address ?? ''}
           className={INPUT}
         />
       </Field>

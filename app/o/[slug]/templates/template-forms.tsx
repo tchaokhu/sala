@@ -25,6 +25,7 @@ import {
   type TemplateCategory,
 } from '@/lib/template-input'
 import { TEMPLATE_TAGS } from '@/lib/template-tags'
+import { CONTRACT_KINDS, CONTRACT_KIND_LABELS, type ContractKind } from '@/lib/contract-pack'
 import { deleteTemplate, updateTemplate, uploadTemplates } from './actions'
 
 export interface ShownTemplate {
@@ -37,6 +38,7 @@ export interface ShownTemplate {
   addedOn: string
   url: string | null
   downloadUrl: string | null
+  contractKind: ContractKind | null
 }
 
 /** React resets a form once its `action=` settles; submitting by hand keeps
@@ -122,7 +124,14 @@ function TemplateRow({ slug, template: t, rentalId }: { slug: string; template: 
   const fillable = t.fileName.toLowerCase().endsWith('.docx')
   return (
     <tr className="h-12 border-b border-border last:border-0">
-      <td className="px-4 py-2 font-medium">{t.title}</td>
+      <td className="px-4 py-2 font-medium">
+        {t.title}
+        {t.contractKind && (
+          <span className="ml-2 inline-block whitespace-nowrap rounded border border-accent/40 px-1.5 py-0.5 text-xs font-normal text-accent">
+            Default: {CONTRACT_KIND_LABELS[t.contractKind]}
+          </span>
+        )}
+      </td>
       <td className="whitespace-nowrap px-4 py-2 text-muted">{TEMPLATE_CATEGORY_LABELS[t.category]}</td>
       <td className="px-4 py-2">
         <span className="flex items-center gap-2">
@@ -208,6 +217,18 @@ function EditTemplate({ slug, template: t }: { slug: string; template: ShownTemp
           <input type="hidden" name="slug" value={slug} />
           <input type="hidden" name="template_id" value={t.id} />
           <CategoryAndTitle pending={pending} category={t.category} title={t.title} />
+          {t.fileName.toLowerCase().endsWith('.docx') && (
+            <Field label="Default for Make contract" hint="Make contract ticks it for this kind of contract">
+              <select name="contract_kind" defaultValue={t.contractKind ?? ''} disabled={pending} className={INPUT}>
+                <option value="">Not a default</option>
+                {CONTRACT_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {CONTRACT_KIND_LABELS[k]}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button type="button" disabled={pending} onClick={() => setOpen(false)} className={BUTTON}>
               Cancel

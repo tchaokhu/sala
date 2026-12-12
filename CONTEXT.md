@@ -159,6 +159,13 @@ A blank contract or receipt an Org uploads once and reuses, with placeholders
 filled in per Rental.
 _Avoid_: Form, blank
 
+**Contract Draft**:
+The record that Make contract filled a Document Template for a Rental: which
+template, which version of its file, who and when — not the file or the values.
+A Rental with drafts and no signed contract Document is "Drafted, awaiting
+signature" (ADR 0019).
+_Avoid_: Unsigned contract, pending contract
+
 **Rental Document**:
 A finished file attached to one specific Rental, with a kind: a contract, an ID
 copy, a transfer slip, an inspection (move-in condition report or photos), a

@@ -117,7 +117,9 @@ ADR 0002 are the shape of that; these are the rules that keep it true.
   the uploaded filename.
 - **Tenants carry identity documents.** `id_card` and its neighbours never appear
   in logs, error messages, analytics, or an LLM prompt. When an error needs to
-  identify a Tenant, use the id.
+  identify a Tenant, use the id. Owners carry the same since 0026 (`id_card`,
+  `address`, `bank_name`, `bank_account_no`, `bank_account_name`): read only for
+  a contract and on the Owner's own page, never selected by a list (ADR 0019).
 - **`REVOKE ... FROM public` does not revoke `anon`.** Supabase's default
   privileges grant EXECUTE on every new function in `public` to `anon`,
   `authenticated` and `service_role` *as roles*, and `PUBLIC` is a different

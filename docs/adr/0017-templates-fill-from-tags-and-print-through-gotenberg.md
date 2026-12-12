@@ -28,7 +28,8 @@ Decided with the user, 2026-10-03:
 - **The form shows only the tags in that file**, prefilled from Sala and
   editable. What is typed is used for that file only and never written back.
   Missing data — an Owner's ID or address, a bank account — is typed each
-  time until a field earns a column.
+  time until a field earns a column. *(Amended by ADR 0019: those columns
+  exist now, and Make contract may save what was typed when asked to.)*
 - **The output is downloaded, not kept.** DOCX, or PDF. Sala does not store the
   unsigned draft: the signed scan is uploaded as a Rental Document of kind
   `contract`, as now, so "No contract" keeps meaning no signed contract.

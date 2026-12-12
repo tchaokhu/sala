@@ -11,6 +11,7 @@ import { requireMember } from '@/lib/supabase-server'
 import { cleanText } from '@/lib/validate'
 import { fillTemplate, readTemplateTags } from '@/lib/docx-template'
 import { getTemplateFile } from '@/lib/template-source'
+import { docxToPdf, pdfReady } from '@/lib/docx-pdf'
 
 const MAX_VALUE = 500
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -26,8 +27,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   const form = await request.formData()
   const format = form.get('format') === 'pdf' ? 'pdf' : 'docx'
 
-  const gotenberg = process.env.GOTENBERG_URL
-  if (format === 'pdf' && !gotenberg) {
+  if (format === 'pdf' && !pdfReady()) {
     return refuse('PDF is not set up on this server yet. Download the Word file and save it as PDF from Word.', 503)
   }
 
@@ -56,12 +56,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   }
 
   if (format === 'pdf') {
-    const upload = new FormData()
-    upload.append('files', new Blob([body as BlobPart], { type: DOCX }), 'document.docx')
     try {
-      const res = await fetch(`${gotenberg}/forms/libreoffice/convert`, { method: 'POST', body: upload })
-      if (!res.ok) throw new Error(`Gotenberg answered ${res.status}`)
-      body = new Uint8Array(await res.arrayBuffer())
+      body = await docxToPdf(body)
     } catch (err) {
       console.error(`[templates] template ${id} could not be converted to PDF:`, (err as Error).message)
       return refuse('The PDF could not be made — the converter is not answering. Download the Word file instead, or try again.', 502)

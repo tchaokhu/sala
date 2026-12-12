@@ -98,3 +98,31 @@ describe('tagValues', () => {
     for (const t of tags) expect(t).toMatch(/^[a-z][a-z0-9_]*$/)
   })
 })
+
+describe('the contract tags (ADR 0019)', () => {
+  const source: TagSource = {
+    today: '2026-12-12',
+    orgName: 'Sample Agency',
+    rental: { startDate: '2027-01-01', endDate: '2027-12-31', monthlyRent: 12000, deposit: 24000, commission: 6000, rentDueDay: 5 },
+    tenant: { name: 'Sample Tenant', phone: null, idCard: 'X0000000', idType: 'passport', nationality: 'Sample', address: null, emergencyContact: null },
+    property: { title: 'Sample Room', roomNumber: '101', floor: 1, propertyType: 'condo', areaSqm: 0, bedrooms: 1, bathrooms: 1 },
+    owner: { name: 'Sample Owner', phone: null, idCard: '0000000000000', address: 'Sample address', bankName: 'Sample Bank', bankAccountNo: '000-0-00000-0', bankAccountName: 'Sample Owner' },
+  }
+  const v = tagValues(
+    ['tenant_id_type', 'tenant_id_type_en', 'tenant_nationality', 'commission', 'commission_words', 'rent_due_day', 'owner_bank_account', 'area_sqm'],
+    source,
+  )
+  it('prints the ID type in words, both languages', () => {
+    expect(v.tenant_id_type).toBe('หนังสือเดินทาง')
+    expect(v.tenant_id_type_en).toBe('Passport')
+  })
+  it('fills commission, due day and the Owner bank account', () => {
+    expect(v.commission).toBe('6,000')
+    expect(v.commission_words).toBe('หกพันบาทถ้วน')
+    expect(v.rent_due_day).toBe('5')
+    expect(v.owner_bank_account).toBe('000-0-00000-0')
+  })
+  it('leaves an unknown area blank rather than 0', () => {
+    expect(v.area_sqm).toBeUndefined()
+  })
+})

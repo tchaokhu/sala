@@ -42,6 +42,7 @@ export default async function TemplatesPage({
     addedOn: bangkokDate.format(new Date(t.createdAt)),
     url: urls[t.storagePath]?.url ?? null,
     downloadUrl: urls[t.storagePath]?.downloadUrl ?? null,
+    contractKind: t.contractKind,
   }))
   const titles = new Set(templates.map((t) => t.title)).size
   const base = `/o/${slug}/templates`

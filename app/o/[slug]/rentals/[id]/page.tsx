@@ -3,7 +3,7 @@
 
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { Home, PenLine } from 'lucide-react'
+import { FileSignature, Home } from 'lucide-react'
 import { requireMember } from '@/lib/supabase-server'
 import { todayBangkok } from '@/lib/dates'
 import { formatBaht, formatDateThai } from '@/lib/format'
@@ -19,7 +19,8 @@ import { parseSort } from '@/lib/list-sort'
 import { BackLink } from '@/components/BackLink'
 import { Fact } from '@/components/Fact'
 import { PageHeader } from '@/components/PageHeader'
-import { BUTTON, HEAD_CELL, PANEL } from '@/components/styles'
+import { BUTTON, HEAD_CELL, PANEL, PRIMARY_BUTTON } from '@/components/styles'
+import { listContractDrafts, type ContractDraft } from '@/lib/contract-drafts'
 import { PaymentSettle } from '@/components/PaymentSettle'
 import { PAYMENT_TYPE_LABELS, PaymentStatusPill, RentalStatePill, Tag } from '@/components/StatusPill'
 import { RentalManage } from './rental-forms'
@@ -43,10 +44,11 @@ export default async function RentalPage({
   const documentSort = parseSort(rawDsort, DOCUMENT_SORT_KEYS)
   const org = await requireMember(slug)
 
-  const [rental, { payments, capped }, documents] = await Promise.all([
+  const [rental, { payments, capped }, documents, drafts] = await Promise.all([
     getRental(org.id, id),
     listPaymentsForRental(org.id, id, paymentSort),
     listRentalDocuments(org.id, id, documentSort),
+    listContractDrafts(org.id, id),
   ])
   if (!rental) notFound()
 
@@ -89,11 +91,11 @@ export default async function RentalPage({
           actions={
             <>
               <Link
-                href={`/o/${slug}/templates?rental=${rental.id}`}
-                className={`${BUTTON} inline-flex items-center gap-1.5`}
+                href={`/o/${slug}/rentals/${rental.id}/contract`}
+                className={`${PRIMARY_BUTTON} inline-flex items-center gap-1.5`}
               >
-                <PenLine size={14} aria-hidden />
-                Create from template
+                <FileSignature size={14} aria-hidden />
+                Make contract
               </Link>
               <Link
                 href={`/o/${slug}/properties/${rental.propertyId}`}
@@ -142,6 +144,13 @@ export default async function RentalPage({
           </>
         )}
       </section>
+
+      <ContractPanel
+        slug={slug}
+        rentalId={rental.id}
+        signed={documents.own.some((d) => d.kind === 'contract')}
+        drafts={drafts}
+      />
 
       <section className="flex flex-col gap-3">
         <h2 className="font-semibold">
@@ -273,3 +282,59 @@ function PaymentsTable({
   )
 }
 
+
+/** Where the contract stands (ADR 0019): signed once a contract Document is
+ *  uploaded, drafted once Make contract has been used, not drafted before. */
+function ContractPanel({
+  slug,
+  rentalId,
+  signed,
+  drafts,
+}: {
+  slug: string
+  rentalId: string
+  signed: boolean
+  drafts: ContractDraft[]
+}) {
+  const latest = new Map<string, ContractDraft>()
+  for (const d of drafts) if (!latest.has(d.templateTitle)) latest.set(d.templateTitle, d)
+  return (
+    <section className={`flex flex-col gap-3 ${PANEL}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="font-semibold">Contract</h2>
+        {signed ? (
+          <Tag>Signed</Tag>
+        ) : drafts.length > 0 ? (
+          <Tag tone="warn">Drafted, awaiting signature</Tag>
+        ) : (
+          <Tag>Not drafted</Tag>
+        )}
+      </div>
+      {latest.size > 0 ? (
+        <ul className="flex flex-col gap-1 text-sm">
+          {[...latest.values()].map((d) => (
+            <li key={d.id} className="flex flex-wrap gap-x-2">
+              <span className="font-medium">{d.templateTitle}</span>
+              <span className="tabular text-muted">made {formatDateThai(bangkokDate.format(new Date(d.madeAt)))}</span>
+              {d.templateId && (
+                <Link
+                  href={`/o/${slug}/templates/${d.templateId}/fill?rental=${rentalId}`}
+                  className="text-accent underline-offset-4 hover:underline"
+                >
+                  Fill again
+                </Link>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-muted">
+          Make contract fills the lease and the other documents from this Rental, its Tenant and Owner.
+        </p>
+      )}
+      {!signed && drafts.length > 0 && (
+        <p className="text-xs text-muted">Once it is signed, upload it under Documents as a Contract.</p>
+      )}
+    </section>
+  )
+}

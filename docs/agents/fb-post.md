@@ -66,3 +66,11 @@ missing permission) and never contains the token.
      a new job.
    - `running` for more than a couple of minutes: the call timed out; check the
      Page before doing anything else.
+
+## The Meta app must be Live
+
+A Meta app in Development mode publishes Page posts that only people with a
+role on the app can see. The app (TheCozyKeys) has to be switched to Live in
+the Meta developer dashboard, and Meta asks for a public Privacy Policy URL
+first. That page is `/privacy` on Sala (`app/privacy/page.tsx`), the one path
+besides sign-in that a signed-out visitor may open.

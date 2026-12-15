@@ -154,6 +154,13 @@ An unsolicited approach from someone interested in a Property, captured from
 outside Sala. Not yet a Tenant and not attached to a Rental.
 _Avoid_: Lead, enquiry, contact, request
 
+**Incoming Room**:
+A room someone on the team sent in (today through the Telegram group) that no
+Member has decided on yet. It becomes a Property when a Member approves it,
+is merged into the Property it already is, or is closed with a reason. Not a
+Property until then, and never posted from directly (ADR 0020).
+_Avoid_: Room lead, lead, submission, intake
+
 **Document Template**:
 A blank contract or receipt an Org uploads once and reuses, with placeholders
 filled in per Rental.

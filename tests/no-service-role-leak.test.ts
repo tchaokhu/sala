@@ -48,12 +48,21 @@ const ALLOWED_IMPORTERS = ['app/admin/', ADMIN_CLIENT]
  *  after the Page accepts the post. It acts only on a pending job a Member of
  *  the Page's Org created, and refuses any other Org's.
  *
+ *  `supabase/functions/telegram-intake/index.ts` — the Telegram room intake
+ *  (ADR 0020). Also Edge code no request to Sala can import. Telegram holds no
+ *  Supabase session, so filing a room and storing its photos under the Org's
+ *  prefix has no session to do it on. It accepts an update only with the
+ *  secret derived from the bot token for that Org, writes only Incoming Rooms
+ *  and their photos, and its two actions check the caller's own session and
+ *  Membership first.
+ *
  *  Named by exact path, not by a `scripts/` prefix: the next script to want
  *  this should have to add itself here and say why. */
 const ALLOWED_SCRIPTS = [
   'scripts/purge-deleted-orgs.mjs',
   'scripts/etl-cozy-keys.mjs',
   'supabase/functions/fb-post/index.ts',
+  'supabase/functions/telegram-intake/index.ts',
 ]
 
 async function sourceFiles(dir = ROOT): Promise<string[]> {

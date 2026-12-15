@@ -30,6 +30,13 @@ select status_code, content from net._http_response where id = <request id>;
 A good answer names the Page. An error names what is wrong (expired token,
 missing permission) and never contains the token.
 
+## Drafts
+
+A job inserted with `status = 'draft'` is a proposal and is never published.
+A Member confirms it in Sala, on the Incoming Room's page, which moves it to
+`pending` and runs it (docs/agents/incoming-rooms.md, ADR 0020). A Property can
+have one draft, pending or running job at a time.
+
 ## Publishing one approved post
 
 1. Queue it. `image_paths` are entries of `properties.images`, cover first, at

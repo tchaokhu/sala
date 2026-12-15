@@ -31,6 +31,7 @@ describe('roomHeadline', () => {
   it('falls back to the first line without its link', () => {
     expect(roomHeadline({ text: '\nห้องว่าง 9,000 https://fb.com/x\nโทร', parsed: {} })).toBe('ห้องว่าง 9,000')
     expect(roomHeadline({ text: 'https://fb.com/x', parsed: {} })).toBe('Facebook link')
+    expect(roomHeadline({ text: 'ห้องว่าง โทร 081-234-5678', parsed: {} })).toBe('ห้องว่าง โทร')
     expect(roomHeadline({ text: '', parsed: {} })).toBe('Photos only')
   })
 })

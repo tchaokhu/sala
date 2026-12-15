@@ -43,7 +43,13 @@ export function roomHeadline(row: { text: string; parsed: Parsed }): string {
   if (fromParsed) return fromParsed
   const first = row.text.split('\n').map((s) => s.trim()).find(Boolean)
   if (!first) return 'Photos only'
-  const noLinks = first.replace(/https?:\/\/\S+/g, '').trim()
+  // No links, and no phone numbers: the board is read by the whole Org, and an
+  // owner's number belongs on the room's own page, not on every card.
+  const noLinks = first
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/(?:\+66|0)[\s-]?\d(?:[\s-]?\d){7,8}/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
   return (noLinks || 'Facebook link').slice(0, 80)
 }
 

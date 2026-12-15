@@ -16,6 +16,7 @@ export function BuildingCombobox({
   capped,
   disabled,
   initial,
+  initialText,
   onChoose,
 }: {
   options: BuildingOption[]
@@ -28,6 +29,9 @@ export function BuildingCombobox({
    *  an ETL-imported Property that has no Building yet — which then reads as an
    *  empty required box, because saving one means picking a Building first. */
   initial?: BuildingOption | null
+  /** A name to start with when there is no `initial` — what a teammate typed
+   *  for an Incoming Room. An existing Building of that exact name is picked. */
+  initialText?: string
   /** The chosen Building, or null while a new name is being typed — the form
    *  uses it to preview that Building's map. */
   onChoose?: (option: BuildingOption | null) => void
@@ -45,6 +49,7 @@ export function BuildingCombobox({
       idName="building_id"
       textName="building_name"
       initialId={initial?.id}
+      initialText={initialText}
       required
       maxLength={200}
       disabled={disabled}

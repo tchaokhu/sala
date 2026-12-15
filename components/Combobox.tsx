@@ -37,6 +37,7 @@ export function Combobox({
   idName,
   textName,
   initialId,
+  initialText,
   placeholder,
   listLabel,
   required,
@@ -55,6 +56,10 @@ export function Combobox({
   /** Also post what is typed, under this name — for pickers that can create. */
   textName?: string
   initialId?: string | null
+  /** Text to start the box with when nothing is chosen — a suggestion read from
+   *  somewhere else, like a Building name a teammate typed (ADR 0020). If it is
+   *  exactly one item's name, that item starts chosen, as typing it would. */
+  initialText?: string
   placeholder: string
   /** "Show the Owner list" — the chevron's name for a screen reader. */
   listLabel: string
@@ -73,8 +78,11 @@ export function Combobox({
   onChoose?: (id: string | null) => void
   onCreatingChange?: (creating: boolean) => void
 }) {
-  const initial = items.find((i) => i.id === initialId) ?? null
-  const [query, setQuery] = useState(initial ? boxText(initial) : '')
+  const suggested = initialText?.trim() ?? ''
+  const initial =
+    items.find((i) => i.id === initialId) ??
+    (suggested ? exactlyOne(items, suggested) : null)
+  const [query, setQuery] = useState(initial ? boxText(initial) : suggested)
   const [chosen, setChosen] = useState<ComboItem | null>(initial)
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
@@ -112,11 +120,10 @@ export function Combobox({
     setQuery(value)
     setOpen(true)
     setActive(0)
-    const name = value.trim()
-    const exact = items.filter((i) => [i.label, i.display, i.terms].includes(name))
-    if (exact.length === 1) {
-      setChosen(exact[0])
-      onChoose?.(exact[0].id)
+    const exact = exactlyOne(items, value.trim())
+    if (exact) {
+      setChosen(exact)
+      onChoose?.(exact.id)
     } else {
       setChosen(null)
       onChoose?.(null)
@@ -254,6 +261,12 @@ export function Combobox({
       {cappedNote && <span className="text-xs text-muted">{cappedNote}</span>}
     </div>
   )
+}
+
+/** The one item whose name is exactly `name`, or null when none or several are. */
+function exactlyOne(items: ComboItem[], name: string): ComboItem | null {
+  const exact = items.filter((i) => [i.label, i.display, i.terms].includes(name))
+  return exact.length === 1 ? exact[0] : null
 }
 
 function boxText(item: ComboItem): string {

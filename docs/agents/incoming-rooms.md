@@ -19,7 +19,7 @@ Property, never closes a room and never publishes a post: those are a Member's.
 2. For each, fill `parsed` with what the text says, and only that. Keys the
    approve form reads (all optional): `building_name`, `room_number`, `floor`,
    `area_sqm`, `bedrooms`, `bathrooms`, `price_monthly`, `property_type`
-   (`condo`, `apartment`, `house`, `townhouse`), `owner_name`, `owner_phone`,
+   (`condo`, `house`, `townhome`), `owner_name`, `owner_phone`,
    `owner_line`, `description` (a clean Thai description of the room).
 
 3. Look for the same room among the Org's Properties: same Building and room

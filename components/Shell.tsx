@@ -14,6 +14,7 @@ import {
   Megaphone,
   Menu,
   ScrollText,
+  Send,
   ShieldCheck,
   Users,
   Wallet,
@@ -33,6 +34,7 @@ import { ThemeToggle } from './ThemeToggle'
 // resolved once in the layout and handed down.
 const NAV: { label: string; sub: string; icon: LucideIcon }[] = [
   { label: 'Overview', sub: '', icon: LayoutGrid },
+  { label: 'Incoming rooms', sub: '/incoming', icon: Send },
   { label: 'Properties', sub: '/properties', icon: Building2 },
   { label: 'Buildings', sub: '/buildings', icon: Landmark },
   { label: 'Owners', sub: '/owners', icon: Users },

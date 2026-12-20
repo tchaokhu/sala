@@ -54,6 +54,23 @@ values ('<org id>', '<property id>', '<Thai post>', '<English comment>',
         array[...], 'draft');
 ```
 
-A draft is never sent. It shows on the room's page in Sala, where a Member can
-edit the text and press Confirm, which publishes it through `fb-post`
-(docs/agents/fb-post.md). The bot then replies in the group with the link.
+A draft is never published by the routine. It shows on the room's page in
+Sala, where a Member can edit the text and press Confirm, which publishes it
+through `fb-post` (docs/agents/fb-post.md). The bot then replies in the group
+with the link.
+
+Then send the draft to Telegram to be read (ADR 0021), with the id the insert
+returned. It goes to the review chat only (`TELEGRAM_REVIEW_CHAT_ID`), and a
+second call for the same draft sends nothing:
+
+```sql
+select net.http_post(
+  url     := 'https://<project-ref>.supabase.co/functions/v1/telegram-intake',
+  body    := jsonb_build_object('action', 'review', 'job_id', '<job id>'),
+  headers := '{"Content-Type":"application/json"}'::jsonb
+);
+```
+
+Nut reads it there and can post it with the buttons under it, or edit it in
+Sala. A 409 answer means no review chat is set yet: the draft is still on the
+room's page.

@@ -33,9 +33,17 @@ export interface TgMessage {
   photo?: TgPhotoSize[]
   document?: { file_id: string; mime_type?: string; file_size?: number }
 }
+export interface TgCallbackQuery {
+  id: string
+  from: { id: number; is_bot?: boolean }
+  /** The bot's own message the button is on. Absent when it is too old for Telegram to send. */
+  message?: { message_id: number; chat: { id: number; type: string } }
+  data?: string
+}
 export interface TgUpdate {
   update_id: number
   message?: TgMessage
+  callback_query?: TgCallbackQuery
 }
 
 export interface PhotoToFetch {
@@ -46,7 +54,8 @@ export interface PhotoToFetch {
 
 export type Plan =
   | { kind: 'ignore'; why: string }
-  | { kind: 'command'; command: 'start' | 'status'; chatId: number; messageId: number; senderId: number | null }
+  | { kind: 'command'; command: 'start'; chatId: number; messageId: number; senderId: number | null; privateChat: boolean }
+  | { kind: 'command'; command: 'status'; chatId: number; messageId: number; senderId: number | null }
   | {
       kind: 'room'
       chatId: number
@@ -156,7 +165,9 @@ export function planUpdate(update: TgUpdate, groupId: number | null): Plan {
   const command = text.split(/\s+/)[0]?.toLowerCase().replace(/@.*$/, '') ?? ''
   const senderId = m.from?.id ?? null
 
-  if (command === '/start') return { kind: 'command', command: 'start', chatId: m.chat.id, messageId: m.message_id, senderId }
+  if (command === '/start') {
+    return { kind: 'command', command: 'start', chatId: m.chat.id, messageId: m.message_id, senderId, privateChat: m.chat.type === 'private' }
+  }
   if (groupId === null || m.chat.id !== groupId) return { kind: 'ignore', why: 'not the team group' }
   if (command === '/status' || text === 'สถานะ') {
     return { kind: 'command', command: 'status', chatId: m.chat.id, messageId: m.message_id, senderId }
@@ -256,4 +267,140 @@ export const LINK_ONLY_REPLY =
 
 export function postedReply(postUrl: string): string {
   return `ห้องนี้ขึ้นเพจแล้วครับ ${postUrl}`
+}
+
+/** The answer to /start: the chat's id, and which secret it belongs in. */
+export function startReply(chatId: number, privateChat: boolean): string {
+  return privateChat
+    ? `chat id ของแชทนี้คือ ${chatId}\nใส่เลขนี้เป็น TELEGRAM_REVIEW_CHAT_ID ใน Supabase แล้วบอทจะส่งร่างโพสต์เพจมาให้ตรวจที่แชทนี้`
+    : `chat id ของห้องนี้คือ ${chatId}\nใส่เลขนี้เป็น TELEGRAM_GROUP_ID ใน Supabase แล้วบอทจะเริ่มรับห้องจากกลุ่มนี้`
+}
+
+// --- Draft review (ADR 0021) -------------------------------------------------
+//
+// A draft Page post goes to one chat, TELEGRAM_REVIEW_CHAT_ID: Nut's private
+// chat with the bot by default. It arrives as the photos, the Thai post, then
+// the English comment with the buttons. "Post to the Page" asks once more
+// before anything is published, and only the person whose private chat it is
+// can press either.
+
+/** Telegram's limit for one message's text. */
+const MAX_TEXT = 4096
+/** Telegram's limit for one album, and the Page's for one post. */
+export const MAX_REVIEW_PHOTOS = 10
+
+export type ReviewAction = 'ask' | 'confirm' | 'cancel'
+const ACTION_CODE: Record<ReviewAction, string> = { ask: 'p', confirm: 'c', cancel: 'x' }
+
+/** A button's data: one letter and the job id, well inside Telegram's 64 bytes. */
+export function reviewButtonData(action: ReviewAction, jobId: string): string {
+  return `${ACTION_CODE[action]}:${jobId}`
+}
+
+export type CallbackPlan =
+  | { kind: 'ignore'; why: string }
+  | { kind: 'refuse'; queryId: string }
+  | { kind: 'review'; queryId: string; action: ReviewAction; jobId: string; chatId: number; messageId: number }
+
+/**
+ * What to do with a button press. Only a press in the review chat, by the
+ * person that chat belongs to, does anything. In a private chat the chat id is
+ * the person's own id, so a review chat set to a group shows the draft but no
+ * one can post from it: posting stays in Sala.
+ */
+export function planCallback(update: TgUpdate, reviewChatId: number | null): CallbackPlan {
+  const q = update.callback_query
+  if (!q) return { kind: 'ignore', why: 'not a button press' }
+  const match = /^([pcx]):([0-9a-f-]{36})$/i.exec(q.data ?? '')
+  if (!match || !UUID_RE.test(match[2])) return { kind: 'ignore', why: 'not a review button' }
+  if (
+    reviewChatId === null ||
+    q.from.is_bot ||
+    q.from.id !== reviewChatId ||
+    !q.message ||
+    q.message.chat.id !== reviewChatId
+  ) {
+    return { kind: 'refuse', queryId: q.id }
+  }
+  const action = ({ p: 'ask', c: 'confirm', x: 'cancel' } as const)[match[1].toLowerCase() as 'p' | 'c' | 'x']
+  return {
+    kind: 'review',
+    queryId: q.id,
+    action,
+    jobId: match[2].toLowerCase(),
+    chatId: q.message.chat.id,
+    messageId: q.message.message_id,
+  }
+}
+
+/** Fit a text into one message, saying where the rest is when it is cut. */
+function fit(text: string): string {
+  if (text.length <= MAX_TEXT) return text
+  const more = '\n…(ยาวเกิน ดูฉบับเต็มใน Sala)'
+  return text.slice(0, MAX_TEXT - more.length) + more
+}
+
+export function reviewPostText(title: string | null, message: string): string {
+  const head = `📝 ร่างโพสต์เพจ${title ? `: ${title}` : ''}\nรอคุณตรวจ ยังไม่ได้โพสต์\n\n`
+  return fit(head + message)
+}
+
+export function reviewCommentText(comment: string | null): string {
+  return fit(comment?.trim() ? `💬 คอมเมนต์ภาษาอังกฤษ (ลงเป็นคอมเมนต์แรก)\n\n${comment.trim()}` : '💬 ร่างนี้ไม่มีคอมเมนต์ภาษาอังกฤษ')
+}
+
+/** The photos to show: the job's, in its order, that the Property still lists. The same rule fb-post uses. */
+export function reviewPhotos(jobPaths: string[], propertyImages: string[]): string[] {
+  const listed = new Set(propertyImages)
+  return jobPaths.filter(p => listed.has(p)).slice(0, MAX_REVIEW_PHOTOS)
+}
+
+export interface InlineButton {
+  text: string
+  callback_data?: string
+  url?: string
+}
+
+/** The buttons under the comment, at each step of a press. */
+export function reviewButtons(
+  step: 'start' | 'asking',
+  jobId: string,
+  roomUrl: string | null,
+): { inline_keyboard: InlineButton[][] } {
+  const edit = roomUrl ? [{ text: 'แก้ใน Sala', url: roomUrl }] : []
+  if (step === 'asking') {
+    return {
+      inline_keyboard: [
+        [
+          { text: 'ยืนยัน โพสต์เลย', callback_data: reviewButtonData('confirm', jobId) },
+          { text: 'ยกเลิก', callback_data: reviewButtonData('cancel', jobId) },
+        ],
+      ],
+    }
+  }
+  return { inline_keyboard: [[{ text: 'โพสต์ลงเพจ', callback_data: reviewButtonData('ask', jobId) }, ...edit]] }
+}
+
+export const REVIEW_ASK_TOAST = 'กดยืนยันอีกครั้งเพื่อโพสต์ลงเพจ'
+export const REVIEW_REFUSED_TOAST = 'ปุ่มนี้ใช้ได้เฉพาะคนที่ตรวจร่างโพสต์'
+export const REVIEW_GONE_REPLY = 'ร่างนี้โพสต์ไปแล้ว หรือถูกลบไปแล้ว ไม่ได้โพสต์ซ้ำ'
+export const REVIEW_CHANGED_REPLY =
+  'ร่างนี้ถูกแก้ใน Sala หลังส่งมาให้ดู เลยยังไม่โพสต์ ให้โพสต์จาก Sala หรือกดส่งร่างมาที่ Telegram ใหม่'
+export const REVIEW_FAILED_REPLY =
+  'ยืนยันแล้ว แต่ Facebook ยังไม่รับโพสต์ งานนี้ถูกเก็บไว้ว่าไม่สำเร็จ ให้ Claude ดูก่อนลองใหม่ จะได้ไม่โพสต์ซ้ำ'
+
+export function reviewPostedReply(postUrl: string | null): string {
+  return postUrl ? `✅ โพสต์ลงเพจแล้ว ${postUrl}` : '✅ โพสต์ลงเพจแล้ว'
+}
+
+/** Where to edit the draft in Sala, when the app's address is known. */
+export function roomPageUrl(appUrl: string | null, slug: string | null, roomId: string | null): string | null {
+  if (!appUrl || !slug || !roomId) return null
+  try {
+    const base = new URL(appUrl)
+    if (base.protocol !== 'https:') return null
+    return new URL(`/o/${encodeURIComponent(slug)}/incoming/${roomId}`, base).toString()
+  } catch {
+    return null
+  }
 }

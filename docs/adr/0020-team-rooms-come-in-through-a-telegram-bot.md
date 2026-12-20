@@ -51,6 +51,7 @@ an Org admin.
 
 - The bot acts in one group, `TELEGRAM_GROUP_ID`. Until that secret is set it
   only answers `/start` with the chat's id, so the group can be found.
+  Draft Page posts go to a second chat, Nut's own (ADR 0021).
 - Privacy mode must be off in BotFather, or the bot sees only commands.
 - Telegram lets a bot download files up to 20 MB; Storage takes 5 MB. A larger
   photo is skipped, and the room is still filed.

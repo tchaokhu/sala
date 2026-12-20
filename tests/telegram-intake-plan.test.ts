@@ -373,7 +373,7 @@ describe('scheduling a Page post (ADR 0022)', () => {
   })
 
   it('says when it will post, who set it, and when it went up', () => {
-    expect(scheduledReply(bangkokToDate('202612271800')!, 'Dear')).toMatch(/^⏰ ตั้งเวลาโพสต์ลงเพจ อา\. 27 ธ\.ค\. 18:00 แล้ว โดย Dear/)
+    expect(scheduledReply(bangkokToDate('202612271800')!, 'Dear')).toMatch(/^⏰ ตั้งเวลาโพสต์ลงเพจ อา\. 27 ธ\.ค\. 18:00 แล้ว โดย Dear\n.*Meta Business Suite/)
     expect(scheduledPostedReply('https://fb.example/p/1', 'Dear')).toBe('✅ โพสต์ลงเพจตามเวลาแล้ว (ตั้งเวลาโดย Dear) https://fb.example/p/1')
     expect(scheduledPostedReply(null, null)).toBe('✅ โพสต์ลงเพจตามเวลาแล้ว')
   })

@@ -9,9 +9,10 @@
 //                                          No session needed: it can only send an existing draft, once,
 //                                          to the one chat the secret names. With a Member's session and
 //                                          "resend": true it sends the draft again.
-//   POST {"action":"run_due"}              posts the drafts scheduled from Telegram whose time has
-//                                          come (ADR 0022). No session: pg_cron calls it every five
-//                                          minutes, and it can only post what a person scheduled.
+//   POST {"action":"run_due"}              looks at the posts waiting in Meta's schedule (ADR 0022):
+//                                          adds the comment to those now live and tells the group. No
+//                                          session: pg_cron calls it every five minutes, and it can
+//                                          only finish what Meta has already published.
 //
 // Secrets (Supabase → Edge Functions → Secrets):
 //   TELEGRAM_BOT_TOKEN  from BotFather. Never in the repo, never in a log, never in chat.
@@ -36,10 +37,13 @@ import {
   REVIEW_CHANGED_REPLY,
   REVIEW_FAILED_REPLY,
   REVIEW_GONE_REPLY,
-  REVIEW_NOT_SCHEDULED_TOAST,
+  REVIEW_NOT_SCHEDULED_REPLY,
   REVIEW_PAST_REPLY,
   REVIEW_REFUSED_TOAST,
+  REVIEW_SCHEDULE_FAILED_REPLY,
   REVIEW_UNSCHEDULED_REPLY,
+  REVIEW_UNSCHEDULE_FAILED_REPLY,
+  SCHEDULED_REMOVED_REPLY,
   SCHEDULE_PICK_DAY_TOAST,
   SCHEDULE_PICK_TIME_TOAST,
   type CallbackPlan,
@@ -127,7 +131,7 @@ Deno.serve(async (req: Request) => {
   const user = await caller(req)
   try {
     // The two actions without a session: a routine sends the draft it just wrote,
-    // and pg_cron posts what was scheduled.
+    // and pg_cron finishes what Meta has published.
     if (input.action === 'review') return await review(user, String(input.job_id ?? ''), input.resend === true)
     if (input.action === 'run_due') return await runDue()
     if (!user) return json({ error: 'sign in first' }, 401)
@@ -462,18 +466,28 @@ async function pressed(orgId: string, plan: CallbackPlan) {
   }
 
   const sb = admin()
-
   if (action === 'unschedule') {
-    const { data, error } = await sb.rpc('fb_post_job_unschedule', { p_job: jobId, p_org: orgId })
-    if (error) throw new Error(`unschedule: ${error.message}`)
-    const draftAt = (data as { tg_reply_chat_id: number | null; tg_reply_message_id: number | null }[] | null)?.[0]
-    if (!draftAt) return void (await buttons({ inline_keyboard: [] }, REVIEW_NOT_SCHEDULED_TOAST))
-    await buttons({ inline_keyboard: [] })
+    await telegram('answerCallbackQuery', { callback_query_id: queryId, text: 'กำลังยกเลิก…' })
+    const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/fb-post`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
+      body: JSON.stringify({ action: 'unschedule', job_id: jobId, org_id: orgId }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (res.status === 404) {
+      await telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {})
+      return void (await say(REVIEW_NOT_SCHEDULED_REPLY))
+    }
+    if (!res.ok || !body.ok) {
+      console.error('telegram-intake unschedule: fb-post', res.status, body.error ?? '')
+      return void (await say(REVIEW_UNSCHEDULE_FAILED_REPLY))
+    }
+    await telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {})
     // The draft is as it was sent, so its own buttons work again.
-    if (draftAt.tg_reply_chat_id && draftAt.tg_reply_message_id) {
+    if (body.tg_reply_chat_id && body.tg_reply_message_id) {
       await telegram('editMessageReplyMarkup', {
-        chat_id: draftAt.tg_reply_chat_id,
-        message_id: draftAt.tg_reply_message_id,
+        chat_id: body.tg_reply_chat_id,
+        message_id: body.tg_reply_message_id,
         reply_markup: reviewButtons('start', jobId, await editUrl(orgId, jobId)),
       }).catch(() => {})
     }
@@ -486,8 +500,8 @@ async function pressed(orgId: string, plan: CallbackPlan) {
 
   if (action === 'schedule') {
     const at = bangkokToDate(when!)
-    // A minute's grace: the slot was ahead when it was offered; it only has to be ahead now.
-    if (!at || at.getTime() - now.getTime() < 60_000) {
+    // Meta takes a time at least ten minutes ahead; the slot was further ahead when it was offered.
+    if (!at || at.getTime() - now.getTime() < 11 * 60_000) {
       await telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: reviewButtons('asking', jobId, null) }).catch(() => {})
       return void (await say(REVIEW_PAST_REPLY))
     }
@@ -503,7 +517,21 @@ async function pressed(orgId: string, plan: CallbackPlan) {
     const outcome = (data as { outcome: string }[] | null)?.[0]?.outcome
     if (!outcome || outcome === 'gone') return void (await say(REVIEW_GONE_REPLY))
     if (outcome === 'changed') return void (await say(REVIEW_CHANGED_REPLY))
-    if (outcome === 'past') return void (await say(REVIEW_PAST_REPLY))
+    if (outcome === 'past') {
+      await telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: reviewButtons('asking', jobId, null) }).catch(() => {})
+      return void (await say(REVIEW_PAST_REPLY))
+    }
+    // Approved with a time: fb-post puts it in the Page's scheduled posts.
+    const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/fb-post`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ job_id: jobId }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok || !body.scheduled) {
+      console.error('telegram-intake schedule: fb-post', res.status, body.error ?? '')
+      return void (await say(REVIEW_SCHEDULE_FAILED_REPLY))
+    }
     await say(scheduledReply(at, pressedBy), unscheduleButtons(jobId))
     return
   }
@@ -554,7 +582,7 @@ async function postNow(
   if (room) await replyPosted(sb, room as PostedRoom).catch(e => console.error('telegram-intake notify', (e as Error).message))
 }
 
-interface DueJob {
+interface ScheduledJob {
   id: string
   org_id: string
   property_id: string
@@ -563,12 +591,21 @@ interface DueJob {
   tg_reply_message_id: number | null
 }
 
-/** Post every scheduled draft whose time has come (ADR 0022). Called by pg_cron. */
+/**
+ * Look at every post waiting in Meta's schedule (ADR 0022). fb-post adds the
+ * comment to each one Meta has published; the group hears it went up, or that
+ * someone deleted it in Meta Business Suite. Called by pg_cron.
+ */
 async function runDue() {
   const sb = admin()
-  const { data, error } = await sb.rpc('fb_post_jobs_take_due', { p_limit: 10 })
-  if (error) throw new Error(`take_due: ${error.message}`)
-  const jobs = (data as DueJob[] | null) ?? []
+  const { data, error } = await sb
+    .from('fb_post_jobs')
+    .select('id, org_id, property_id, scheduled_by, tg_reply_chat_id, tg_reply_message_id')
+    .eq('status', 'scheduled')
+    .order('scheduled_at')
+    .limit(20)
+  if (error) throw new Error(`scheduled jobs: ${error.message}`)
+  const jobs = (data as ScheduledJob[] | null) ?? []
   let posted = 0
   for (const job of jobs) {
     const say = (text: string) =>
@@ -582,22 +619,34 @@ async function runDue() {
           }).catch(e => console.error('telegram-intake run_due: say', (e as Error).message))
         : Promise.resolve()
     try {
-      await postNow(
-        sb,
-        job.org_id,
-        job.id,
-        job.property_id,
-        url => {
-          posted++
-          return say(scheduledPostedReply(url, job.scheduled_by))
-        },
-        () => say(REVIEW_FAILED_REPLY),
-      )
+      const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/fb-post`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'finish', job_id: job.id }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (body.removed) {
+        await say(SCHEDULED_REMOVED_REPLY)
+        continue
+      }
+      if (!body.posted) continue
+      posted++
+      await say(scheduledPostedReply(body.post_url ?? null, job.scheduled_by))
+      const { data: room } = await sb
+        .from('incoming_rooms')
+        .select('id, post_url, tg_chat_id, tg_first_message_id')
+        .eq('org_id', job.org_id)
+        .eq('property_id', job.property_id)
+        .eq('status', 'posted')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      if (room) await replyPosted(sb, room as PostedRoom).catch(e => console.error('telegram-intake notify', (e as Error).message))
     } catch (e) {
       console.error('telegram-intake run_due', job.id, (e as Error).message)
     }
   }
-  return json({ ok: true, due: jobs.length, posted })
+  return json({ ok: true, scheduled: jobs.length, posted })
 }
 
 /** The "edit in Sala" link for a draft, rebuilt when its buttons come back. */

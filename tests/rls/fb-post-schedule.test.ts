@@ -17,7 +17,6 @@ const ORG_A = '0a000000-0000-0000-0000-0000000000f7'
 const ORG_B = '0b000000-0000-0000-0000-0000000000f7'
 const MEMBER_A = 'aa000000-0000-0000-0000-0000000000f7'
 const PROP_A = '11000000-0000-0000-0000-0000000000f7'
-const PROP_B = '12000000-0000-0000-0000-0000000000f7'
 
 const client = new pg.Client({ connectionString: DATABASE_URL, connectionTimeoutMillis: 3000 })
 let reachable = false
@@ -57,12 +56,12 @@ const schedule = (job: string, at: string, org = ORG_A) =>
   client
     .query('SELECT * FROM fb_post_job_schedule_reviewed($1, $2, $3, $4, $5, $6)', [job, org, at, 'Dear', -1006025266045, 50])
     .then(r => r.rows[0])
-const unschedule = (job: string, org = ORG_A) =>
-  client.query('SELECT * FROM fb_post_job_unschedule($1, $2)', [job, org]).then(r => r.rows)
-const takeDue = () => client.query('SELECT * FROM fb_post_jobs_take_due(10)').then(r => r.rows)
 const row = (job: string) =>
-  client.query('SELECT status, scheduled_at, scheduled_by FROM fb_post_jobs WHERE id = $1', [job]).then(r => r.rows[0])
+  client
+    .query('SELECT status, scheduled_at, scheduled_by, tg_reply_chat_id, tg_reply_message_id FROM fb_post_jobs WHERE id = $1', [job])
+    .then(r => r.rows[0])
 const inAnHour = () => new Date(Date.now() + 3600_000).toISOString()
+const minutesAhead = (m: number) => new Date(Date.now() + m * 60_000).toISOString()
 
 beforeAll(async () => {
   if (!reachable) return
@@ -71,8 +70,8 @@ beforeAll(async () => {
   await client.query(`INSERT INTO memberships (org_id, user_id, role) VALUES ($1,$2,'member')`, [ORG_A, MEMBER_A])
   await client.query(
     `INSERT INTO properties (id, org_id, title, price_monthly, property_type)
-     VALUES ($1,$3,'A room',7000,'condo'), ($2,$3,'B room',8000,'condo')`,
-    [PROP_A, PROP_B, ORG_A],
+     VALUES ($1,$2,'A room',7000,'condo')`,
+    [PROP_A, ORG_A],
   )
 })
 
@@ -83,25 +82,28 @@ afterAll(async () => {
 })
 
 describe('scheduling a Page post from Telegram', () => {
-  it.runIf(reachable)('schedules what was sent, for a time ahead', async () => {
+  it.runIf(reachable)('approves what was sent, with a time, for fb-post to hand to Meta', async () => {
     await asRole('service_role', null, async () => {
       const job = await sentDraft()
       const at = inAnHour()
       expect((await schedule(job, at)).outcome).toBe('scheduled')
       const r = await row(job)
-      expect(r.status).toBe('scheduled')
+      expect(r.status).toBe('pending')
       expect(new Date(r.scheduled_at).toISOString()).toBe(at)
-      expect(r.scheduled_by).toBe('Dear')
+      expect(r).toMatchObject({ scheduled_by: 'Dear', tg_reply_chat_id: '-1006025266045', tg_reply_message_id: '50' })
       // A second press finds nothing to schedule.
       expect((await schedule(job, at)).outcome).toBe('gone')
     })
   })
 
-  it.runIf(reachable)('refuses a time already past', async () => {
+  it.runIf(reachable)('refuses a time Meta would not take: under ten minutes, past, or over thirty days', async () => {
     await asRole('service_role', null, async () => {
       const job = await sentDraft()
-      expect((await schedule(job, new Date(Date.now() - 60_000).toISOString())).outcome).toBe('past')
+      expect((await schedule(job, minutesAhead(-1))).outcome).toBe('past')
+      expect((await schedule(job, minutesAhead(5))).outcome).toBe('past')
+      expect((await schedule(job, minutesAhead(31 * 24 * 60))).outcome).toBe('past')
       expect((await row(job)).status).toBe('draft')
+      expect((await schedule(job, minutesAhead(15))).outcome).toBe('scheduled')
     })
   })
 
@@ -115,53 +117,31 @@ describe('scheduling a Page post from Telegram', () => {
     })
   })
 
+  it.runIf(reachable)('keeps a job scheduled only while Meta holds it', async () => {
+    await asRole('service_role', null, async () => {
+      const job = await sentDraft()
+      await expect(client.query(`UPDATE fb_post_jobs SET status = 'scheduled', scheduled_at = now() + interval '1 hour' WHERE id = $1`, [job])).rejects.toThrow(
+        /fb_post_jobs_scheduled_in_meta/,
+      )
+    })
+  })
+
   it.runIf(reachable)('keeps a scheduled post as the room\'s one open post', async () => {
     await asRole('service_role', null, async () => {
       const job = await sentDraft()
-      await schedule(job, inAnHour())
+      await client.query(
+        `UPDATE fb_post_jobs SET status = 'scheduled', scheduled_at = now() + interval '1 hour', fb_post_id = '1_2' WHERE id = $1`,
+        [job],
+      )
       await expect(sentDraft()).rejects.toThrow(/fb_post_jobs_one_open_per_property/)
     })
   })
 
-  it.runIf(reachable)('takes a schedule back to the same draft, and says where it was sent', async () => {
-    await asRole('service_role', null, async () => {
-      const job = await sentDraft()
-      await schedule(job, inAnHour())
-      expect(await unschedule(job, ORG_B)).toEqual([])
-      expect(await unschedule(job)).toEqual([{ tg_reply_chat_id: '-1006025266045', tg_reply_message_id: '50' }])
-      expect(await row(job)).toEqual({ status: 'draft', scheduled_at: null, scheduled_by: null })
-      expect(await unschedule(job)).toEqual([])
-      // Unchanged, so it can be posted from the same message.
-      const { rows } = await client.query('SELECT * FROM fb_post_job_confirm_reviewed($1, $2)', [job, ORG_A])
-      expect(rows[0].outcome).toBe('confirmed')
+  it.runIf(reachable)('keeps the function from Members', async () => {
+    await asRole('authenticated', MEMBER_A, async () => {
+      await expect(
+        client.query(`SELECT * FROM fb_post_job_schedule_reviewed('${PROP_A}', '${ORG_A}', now(), 'x', 1, 1)`),
+      ).rejects.toThrow(/permission denied/)
     })
-  })
-
-  it.runIf(reachable)('takes only what is due, once', async () => {
-    await asRole('service_role', null, async () => {
-      const due = await sentDraft(PROP_A)
-      const later = await sentDraft(PROP_B)
-      await schedule(due, inAnHour())
-      await schedule(later, inAnHour())
-      await client.query(`UPDATE fb_post_jobs SET scheduled_at = now() - interval '1 minute' WHERE id = $1`, [due])
-      const taken = await takeDue()
-      expect(taken.map(t => t.id)).toEqual([due])
-      expect(taken[0]).toMatchObject({ org_id: ORG_A, property_id: PROP_A, scheduled_by: 'Dear' })
-      expect((await row(due)).status).toBe('pending')
-      expect((await row(later)).status).toBe('scheduled')
-      expect(await takeDue()).toEqual([])
-    })
-  })
-
-  it.runIf(reachable)('keeps the functions from Members', async () => {
-    for (const sql of [
-      `SELECT * FROM fb_post_job_schedule_reviewed('${PROP_A}', '${ORG_A}', now(), 'x', 1, 1)`,
-      `SELECT * FROM fb_post_job_unschedule('${PROP_A}', '${ORG_A}')`,
-      'SELECT * FROM fb_post_jobs_take_due(10)',
-    ]) {
-      await asRole('authenticated', MEMBER_A, async () => {
-        await expect(client.query(sql)).rejects.toThrow(/permission denied/)
-      })
-    }
   })
 })

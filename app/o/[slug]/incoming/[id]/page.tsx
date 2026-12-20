@@ -153,7 +153,7 @@ export default async function IncomingRoomPage({ params }: { params: Promise<{ s
               <p>
                 Scheduled from Telegram for{' '}
                 {new Date(draft.scheduledAt).toLocaleString('en-GB', { timeZone: 'Asia/Bangkok', dateStyle: 'medium', timeStyle: 'short' })}{' '}
-                (Bangkok). Sala posts it then, with the English comment. To change it, press Cancel schedule under it in Telegram.
+                (Bangkok). It waits in the Page's scheduled posts in Meta Business Suite; Sala adds the English comment once it is live. To change it, press ยกเลิกการตั้งเวลา under it in Telegram.
               </p>
               <p className="whitespace-pre-wrap rounded-lg border border-border p-3">{draft.message}</p>
             </div>

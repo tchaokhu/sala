@@ -372,7 +372,8 @@ export function planCallback(update: TgUpdate, reviewChatId: number | null): Cal
 // --- Scheduling (ADR 0022) ---------------------------------------------------
 //
 // Telegram has no date picker for a bot, so the time is chosen with buttons:
-// a day in the next week, then one of a few times in Bangkok. Bangkok has no
+// a day in the next week, then one of a few times in Bangkok. Meta's own
+// limits (10 minutes to 30 days ahead) sit outside these. Bangkok has no
 // daylight saving, so a Bangkok wall time is always UTC+7.
 
 const BANGKOK_OFFSET_MS = 7 * 3600 * 1000
@@ -380,7 +381,7 @@ const BANGKOK_OFFSET_MS = 7 * 3600 * 1000
 export const SCHEDULE_DAYS = 7
 /** The times on offer, Bangkok hours. */
 export const SCHEDULE_HOURS = [8, 10, 12, 15, 18, 20]
-/** A slot closer than this to now is not offered: the run that posts goes every five minutes. */
+/** A slot closer than this to now is not offered: Meta takes a scheduled post only 10 minutes ahead or more. */
 export const SCHEDULE_LEAD_MS = 15 * 60 * 1000
 
 const TH_WEEKDAY = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.']
@@ -469,7 +470,7 @@ export function scheduleConfirmButtons(jobId: string, when: string): { inline_ke
 }
 
 export function scheduledReply(at: Date, pressedBy: string | null): string {
-  return `⏰ ตั้งเวลาโพสต์ลงเพจ ${bangkokLabel(at)} แล้ว${pressedBy ? ` โดย ${pressedBy}` : ''}\nถึงเวลาแล้ว Sala จะโพสต์และลงคอมเมนต์ภาษาอังกฤษให้เอง`
+  return `⏰ ตั้งเวลาโพสต์ลงเพจ ${bangkokLabel(at)} แล้ว${pressedBy ? ` โดย ${pressedBy}` : ''}\nโพสต์อยู่ในโพสต์ที่ตั้งเวลาไว้ของ Meta Business Suite แล้ว พอขึ้นเพจ Sala จะลงคอมเมนต์ภาษาอังกฤษให้ภายใน 5 นาที`
 }
 
 export function unscheduleButtons(jobId: string): { inline_keyboard: InlineButton[][] } {
@@ -482,8 +483,14 @@ export function scheduledPostedReply(postUrl: string | null, scheduledBy: string
 }
 
 export const REVIEW_PAST_REPLY = 'เวลานั้นผ่านไปแล้ว หรือใกล้เกินไป ยังไม่ได้ตั้งเวลา กดโพสต์ลงเพจแล้วเลือกเวลาใหม่ได้'
-export const REVIEW_UNSCHEDULED_REPLY = 'ยกเลิกการตั้งเวลาแล้ว ร่างกลับไปรอโพสต์ กดปุ่มใต้ร่างเพื่อโพสต์หรือตั้งเวลาใหม่ได้'
-export const REVIEW_NOT_SCHEDULED_TOAST = 'โพสต์นี้ไม่ได้ตั้งเวลาไว้แล้ว'
+export const REVIEW_UNSCHEDULED_REPLY = 'ยกเลิกการตั้งเวลาแล้ว ลบออกจาก Meta แล้ว ร่างกลับไปรอโพสต์ กดปุ่มใต้ร่างเพื่อโพสต์หรือตั้งเวลาใหม่ได้'
+export const REVIEW_NOT_SCHEDULED_REPLY = 'โพสต์นี้ไม่ได้รอตั้งเวลาอยู่แล้ว (ขึ้นเพจไปแล้ว หรือยกเลิกไปแล้ว)'
+export const REVIEW_SCHEDULE_FAILED_REPLY =
+  'ยืนยันเวลาแล้ว แต่ Meta ยังไม่รับโพสต์ตั้งเวลานี้ งานนี้ถูกเก็บไว้ว่าไม่สำเร็จ ให้ Claude ดูก่อนลองใหม่ จะได้ไม่ซ้ำ'
+export const REVIEW_UNSCHEDULE_FAILED_REPLY =
+  'ยังยกเลิกไม่ได้ เพราะ Meta ไม่ตอบ โพสต์ยังรอขึ้นตามเวลาเดิม ลองกดใหม่อีกครั้ง หรือลบในหน้าโพสต์ที่ตั้งเวลาไว้ของ Meta Business Suite'
+export const SCHEDULED_REMOVED_REPLY =
+  'โพสต์ที่ตั้งเวลาไว้ถูกลบใน Meta Business Suite ก่อนขึ้นเพจ Sala จึงไม่ได้โพสต์ ถ้ายังอยากลง ส่งร่างใหม่จาก Sala ได้'
 export const SCHEDULE_PICK_DAY_TOAST = 'เลือกวันที่จะโพสต์'
 export const SCHEDULE_PICK_TIME_TOAST = 'เลือกเวลา (เวลาไทย)'
 

@@ -39,10 +39,12 @@ have one draft, scheduled, pending or running job at a time.
 
 ## Scheduled posts (ADR 0022)
 
-The team can schedule a draft from the Telegram group. The job sits in
-`status = 'scheduled'` with `scheduled_at` and is posted by telegram-intake
-`run_due`, which pg_cron calls every five minutes. An agent never schedules or
-unschedules a job itself, and never moves a `scheduled` job by hand.
+The team can schedule a draft from the Telegram group. The post then sits in
+the Page's scheduled posts in Meta Business Suite and the job in
+`status = 'scheduled'` with `scheduled_at` and Meta's post id. Meta publishes
+it; telegram-intake `run_due`, which pg_cron calls every five minutes, adds the
+English comment once it is live and tells the group. An agent never schedules
+or unschedules a job itself, and never moves a `scheduled` job by hand.
 
 One-time setup, by a person, after migration 0029 is on the project:
 

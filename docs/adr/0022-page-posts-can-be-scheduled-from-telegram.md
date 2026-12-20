@@ -17,42 +17,59 @@ is not offered.
 Confirming the time is the approval, held to the same rules as posting now
 (ADR 0021): only in the review chat, only what was sent (the review hash),
 once, for its own Org. `fb_post_job_schedule_reviewed` moves the job from
-`draft` to a new status, `scheduled`, with `scheduled_at`, who pressed, and the
-draft message to answer under. The bot answers "⏰ ตั้งเวลาโพสต์ลงเพจ … แล้ว โดย
-<name>" with a "ยกเลิกการตั้งเวลา" button.
+`draft` to `pending` with `scheduled_at`, who pressed, and the draft message to
+answer under. telegram-intake then calls `fb-post`, which puts the post in the
+Page's own scheduled posts and leaves the job `scheduled` with Meta's post id.
+The bot answers "⏰ ตั้งเวลาโพสต์ลงเพจ … แล้ว โดย <name>" with a
+"ยกเลิกการตั้งเวลา" button.
+
+## Meta holds the schedule
+
+On 2026-12-20 Nut chose Meta's schedule over one kept in Sala, so the post can
+be seen, moved or deleted in Meta Business Suite like any other. `fb-post`
+uploads the photos as temporary unpublished photos and creates the feed post
+with `published=false`, `scheduled_publish_time` and
+`unpublished_content_type=SCHEDULED`. Meta takes a time 10 minutes to 30 days
+ahead; the picker offers slots at least 15 minutes ahead and a week at most.
+
+Meta cannot take a comment on a post that is not live, so the English comment
+waits. pg_cron runs every five minutes and calls telegram-intake
+`{"action":"run_due"}`, which asks `fb-post` `{"action":"finish"}` about each
+scheduled job. `finish` claims it (`scheduled` to `running`, so two runs never
+comment twice) and reads the post from Graph:
+
+- **Live**: adds the comment, records the Posting, marks the job `done`; the
+  bot says "✅ โพสต์ลงเพจตามเวลาแล้ว (ตั้งเวลาโดย <name>)" with the link and tells
+  the room's sender, as posting now does. The comment comes within five
+  minutes of the post.
+- **Still waiting**: back to `scheduled`, with `scheduled_at` moved if someone
+  moved it in Meta Business Suite.
+- **Gone** (deleted in Meta Business Suite): the job is `error` and the group
+  hears the post was deleted before it went up.
 
 A scheduled job is approved, so Sala no longer offers to edit it: the room's
 page shows when it will go up and the board shows "Post scheduled". To change
-it, the team cancels the schedule in Telegram (`fb_post_job_unschedule`): the
-job goes back to `draft`, unchanged, and the draft's own buttons come back, so
-it can be posted now or scheduled again without sending it again.
+it, the team presses "ยกเลิกการตั้งเวลา": `fb-post` `{"action":"unschedule"}`
+deletes the post from Meta and takes the job back to the same `draft`, and the
+draft's own buttons come back, so it can be posted now or scheduled again
+without sending it again. An edit to the text in Meta Business Suite is Meta's
+to keep; Sala's draft does not follow it.
 
-## Sala keeps the schedule, not Facebook
+## Calls without a session
 
-The Graph API can schedule a Page post (`published=false` with
-`scheduled_publish_time`), but the English comment can only be added once the
-post is live, and Sala would not learn when it went up to mark the room posted
-and tell the team. So Sala holds the time and posts through `fb-post` as for
-any approved job.
-
-pg_cron runs every five minutes and calls telegram-intake
-`{"action":"run_due"}`. `fb_post_jobs_take_due` moves due jobs to `pending` in
-one statement (`FOR UPDATE SKIP LOCKED`), so two runs never take the same job;
-`fb-post` then claims and posts each as always, and the bot says in the group
-"✅ โพสต์ลงเพจตามเวลาแล้ว (ตั้งเวลาโดย <name>)" with the link, and tells the
-room's sender as Sala does. A post goes up within five minutes after its time.
-
-`run_due` needs no session, like `review`: pg_cron has none. It can only post
-jobs a person scheduled whose time has come, and reveals nothing.
+`run_due` needs no session, like `review`: pg_cron has none. It can only
+finish posts Meta has already published, and reveals nothing. `finish` is the
+same. `unschedule` deletes a post, so `fb-post` takes it only with the service
+role key, which telegram-intake sends and a stranger does not have.
 
 ## Limits
 
 - pg_cron is not on the project yet. Deploying this needs the extension
-  turned on and the job created once by hand (docs/agents/fb-post.md); without
-  it, scheduled posts wait and nothing goes up.
-- A job `run_due` moved to `pending` whose post then fails is left `error`,
-  like a failed post from Sala, and the group hears it failed. A run that dies
-  between the two leaves it `pending`; it is posted from Sala's Retry or by
-  calling `fb-post` with its id.
+  turned on and the job created once by hand (docs/agents/fb-post.md). Without
+  it, scheduled posts still go up on time, but without the English comment,
+  and the group is not told.
+- A post moved earlier in Meta Business Suite gets its comment within five
+  minutes of going up, as any other; one moved past 30 days ahead is Meta's
+  business.
 - The slots are fixed in plan.ts (`SCHEDULE_HOURS`). Other times are a code
   change.

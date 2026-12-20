@@ -360,6 +360,32 @@ export async function confirmPost(formData: FormData): Promise<ActionResult> {
   }
 }
 
+/**
+ * Send the draft to Telegram to read (ADR 0021). It goes to the one review chat
+ * the bot is set up with, and is sent again even if it went before: Save draft
+ * first, so what arrives is what is in the form.
+ */
+export async function sendDraftToTelegram(formData: FormData): Promise<ActionResult> {
+  const got = await memberAndRoom(formData)
+  if ('error' in got) return got.error as ActionResult
+  const { slug, supabase, room } = got
+  const jobId = cleanText(formData.get('job_id'), 40)
+  if (!UUID.test(jobId)) return { ok: false, message: 'That draft was not found. Reload the page.' }
+  const { data, error } = await supabase.functions.invoke('telegram-intake', {
+    body: { action: 'review', job_id: jobId, resend: true },
+  })
+  if (error || !data?.ok) {
+    console.error('[incoming] review:', error ?? data)
+    const status = (error as { context?: { status?: number } } | null)?.context?.status
+    if (status === 409) {
+      return { ok: false, message: 'No review chat is set. Send /start to the bot in a private chat, then put that id in TELEGRAM_REVIEW_CHAT_ID.' }
+    }
+    return { ok: false, message: 'The bot could not send the draft. Check you have started a private chat with it, then try again.' }
+  }
+  revalidatePath(`/o/${slug}/incoming/${room.id}`)
+  return { ok: true, message: 'Draft sent to Telegram', detail: 'Only what is saved goes: save your edits first' }
+}
+
 /** Reply in the group with the post link, for when the first try did not go. */
 export async function notifyTeam(formData: FormData): Promise<ActionResult> {
   const got = await memberAndRoom(formData)
@@ -395,8 +421,13 @@ export async function connectBot(formData: FormData): Promise<ActionResult> {
   return {
     ok: true,
     message: 'Bot connected',
-    detail: data.group_set
-      ? `@${data.bot_username} now files rooms from the team group`
-      : `@${data.bot_username} is listening. Send /start in the team group to get its id for TELEGRAM_GROUP_ID`,
+    detail: [
+      data.group_set
+        ? `@${data.bot_username} now files rooms from the team group.`
+        : `@${data.bot_username} is listening. Send /start in the team group to get its id for TELEGRAM_GROUP_ID.`,
+      data.review_set
+        ? 'Draft posts go to the review chat.'
+        : 'To read draft posts in Telegram, send the bot /start in a private chat and put that id in TELEGRAM_REVIEW_CHAT_ID.',
+    ].join(' '),
   }
 }

@@ -221,6 +221,8 @@ export interface DraftJob {
   message: string
   comment: string | null
   imageCount: number
+  /** When it was last sent to Telegram to be read (ADR 0021), or null. */
+  reviewSentAt: string | null
 }
 
 /** One room, org-scoped: a room of another Org comes back as null, the same as
@@ -282,12 +284,18 @@ export async function getDraftJob(orgId: string, propertyId: string): Promise<Dr
   const supabase = await createClient()
   const { data, error } = await supabase
     .from('fb_post_jobs')
-    .select('id, message, comment, image_paths')
+    .select('id, message, comment, image_paths, tg_review_sent_at')
     .eq('org_id', orgId)
     .eq('property_id', propertyId)
     .eq('status', 'draft')
     .maybeSingle()
   if (error) throw error
   if (!data) return null
-  return { id: data.id, message: data.message, comment: data.comment, imageCount: data.image_paths?.length ?? 0 }
+  return {
+    id: data.id,
+    message: data.message,
+    comment: data.comment,
+    imageCount: data.image_paths?.length ?? 0,
+    reviewSentAt: data.tg_review_sent_at,
+  }
 }

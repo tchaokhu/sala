@@ -11,8 +11,16 @@ import {
   isRoomLike,
   photoPath,
   pickPhoto,
+  planCallback,
   planUpdate,
+  reviewButtonData,
+  reviewButtons,
+  reviewCommentText,
+  reviewPhotos,
+  reviewPostText,
+  roomPageUrl,
   sameSecret,
+  startReply,
   statusReply,
   webhookSecret,
   type TgMessage,
@@ -165,5 +173,75 @@ describe('the status reply', () => {
 
   it('says so when there is nothing', () => {
     expect(statusReply([])).toBe('ยังไม่มีห้องที่คุณส่งใน 7 วันที่ผ่านมา')
+  })
+})
+
+describe('draft review (ADR 0021)', () => {
+  const NUT = 777001
+  const JOB = '3fb578a4-1cb3-492b-9db3-6ea81521fe38'
+  const press = (data: string, from = NUT, chat = NUT) =>
+    planCallback(
+      { update_id: 9, callback_query: { id: 'q1', from: { id: from }, data, message: { message_id: 50, chat: { id: chat, type: 'private' } } } },
+      NUT,
+    )
+
+  it('answers /start in a private chat with the review secret, and in a group with the group one', () => {
+    expect(startReply(NUT, true)).toContain('TELEGRAM_REVIEW_CHAT_ID')
+    expect(startReply(GROUP, false)).toContain('TELEGRAM_GROUP_ID')
+    const p = planUpdate({ update_id: 1, message: { message_id: 1, chat: { id: NUT, type: 'private' }, from: { id: NUT }, text: '/start' } }, GROUP)
+    expect(p).toMatchObject({ kind: 'command', command: 'start', privateChat: true })
+  })
+
+  it('reads the three buttons from the reviewer', () => {
+    expect(press(reviewButtonData('ask', JOB))).toMatchObject({ kind: 'review', action: 'ask', jobId: JOB, chatId: NUT, messageId: 50 })
+    expect(press(reviewButtonData('confirm', JOB))).toMatchObject({ kind: 'review', action: 'confirm' })
+    expect(press(reviewButtonData('cancel', JOB))).toMatchObject({ kind: 'review', action: 'cancel' })
+  })
+
+  it('refuses a press by anyone else, or in another chat', () => {
+    expect(press(reviewButtonData('confirm', JOB), 42)).toEqual({ kind: 'refuse', queryId: 'q1' })
+    expect(press(reviewButtonData('confirm', JOB), NUT, GROUP)).toEqual({ kind: 'refuse', queryId: 'q1' })
+    expect(
+      planCallback({ update_id: 9, callback_query: { id: 'q1', from: { id: NUT }, data: reviewButtonData('confirm', JOB), message: { message_id: 50, chat: { id: NUT, type: 'private' } } } }, null),
+    ).toEqual({ kind: 'refuse', queryId: 'q1' })
+  })
+
+  it('ignores presses that are not review buttons', () => {
+    expect(press('hello').kind).toBe('ignore')
+    expect(press('c:not-a-uuid').kind).toBe('ignore')
+    expect(planCallback({ update_id: 9 }, NUT).kind).toBe('ignore')
+  })
+
+  it('keeps button data inside Telegram\'s 64 bytes', () => {
+    expect(new TextEncoder().encode(reviewButtonData('confirm', JOB)).length).toBeLessThanOrEqual(64)
+  })
+
+  it('asks once more before posting', () => {
+    const start = reviewButtons('start', JOB, 'https://sala.example/o/ck/incoming/r1')
+    expect(start.inline_keyboard[0].map(b => b.text)).toEqual(['โพสต์ลงเพจ', 'แก้ใน Sala'])
+    expect(start.inline_keyboard[0][0].callback_data).toBe(reviewButtonData('ask', JOB))
+    const asking = reviewButtons('asking', JOB, null)
+    expect(asking.inline_keyboard[0].map(b => b.callback_data)).toEqual([reviewButtonData('confirm', JOB), reviewButtonData('cancel', JOB)])
+    expect(reviewButtons('start', JOB, null).inline_keyboard[0]).toHaveLength(1)
+  })
+
+  it('shows the photos the Property still lists, in the job\'s order, ten at most', () => {
+    expect(reviewPhotos(['a/8.png', 'a/0.jpg', 'a/gone.jpg'], ['a/0.jpg', 'a/8.png'])).toEqual(['a/8.png', 'a/0.jpg'])
+    const many = Array.from({ length: 14 }, (_, i) => `a/${i}.jpg`)
+    expect(reviewPhotos(many, many)).toHaveLength(10)
+  })
+
+  it('says the draft is not posted, and fits Telegram\'s 4096 characters', () => {
+    expect(reviewPostText('Ladda Condo View', 'ให้เช่า')).toMatch(/ยังไม่ได้โพสต์[\s\S]*ให้เช่า$/)
+    expect(reviewPostText(null, 'ก'.repeat(5000)).length).toBeLessThanOrEqual(4096)
+    expect(reviewCommentText(null)).toContain('ไม่มีคอมเมนต์')
+    expect(reviewCommentText('For rent')).toContain('For rent')
+  })
+
+  it('links to the room page only on an https app address', () => {
+    expect(roomPageUrl('https://sala-weld.vercel.app', 'cozy-keys', 'r1')).toBe('https://sala-weld.vercel.app/o/cozy-keys/incoming/r1')
+    expect(roomPageUrl('http://sala.example', 'cozy-keys', 'r1')).toBeNull()
+    expect(roomPageUrl(null, 'cozy-keys', 'r1')).toBeNull()
+    expect(roomPageUrl('https://sala.example', 'cozy-keys', null)).toBeNull()
   })
 })

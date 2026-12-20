@@ -71,3 +71,5 @@ nothing to the caller.
   function's address and pg_net inside a migration that also runs on the local
   database, which has neither. The routine already writes the draft and can
   send it in the next statement.
+
+ADR 0022 adds a third choice at the asking step: schedule the post for a day and time.

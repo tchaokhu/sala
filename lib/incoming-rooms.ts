@@ -111,6 +111,8 @@ export interface IncomingCard {
   propertyId: string | null
   /** Only for `approved`: whether the routine has written the post yet. */
   hasDraft: boolean
+  /** Only for `approved`: when the post is scheduled to go up (ADR 0022), or null. */
+  scheduledAt: string | null
 }
 
 /** How many of each the board reads. Open rooms are few and all shown; the
@@ -168,15 +170,19 @@ export async function listIncomingRooms(orgId: string): Promise<{ cards: Incomin
   // Property ids come from them.
   const approvedIds = rows.filter((r) => r.status === 'approved' && r.property_id).map((r) => r.property_id as string)
   const drafted = new Set<string>()
+  const scheduled = new Map<string, string>()
   if (approvedIds.length) {
     const { data, error } = await supabase
       .from('fb_post_jobs')
-      .select('property_id')
+      .select('property_id, status, scheduled_at')
       .eq('org_id', orgId)
-      .eq('status', 'draft')
+      .in('status', ['draft', 'scheduled'])
       .in('property_id', approvedIds)
     if (error) throw error
-    for (const d of data ?? []) drafted.add(d.property_id as string)
+    for (const d of data ?? []) {
+      if (d.status === 'scheduled' && d.scheduled_at) scheduled.set(d.property_id as string, d.scheduled_at as string)
+      else drafted.add(d.property_id as string)
+    }
   }
 
   return {
@@ -192,6 +198,7 @@ export async function listIncomingRooms(orgId: string): Promise<{ cards: Incomin
       postUrl: r.post_url,
       propertyId: r.property_id,
       hasDraft: r.property_id ? drafted.has(r.property_id) : false,
+      scheduledAt: r.property_id ? (scheduled.get(r.property_id) ?? null) : null,
     })),
     capped: (open.data?.length ?? 0) === OPEN_LIMIT,
   }
@@ -223,6 +230,8 @@ export interface DraftJob {
   imageCount: number
   /** When it was last sent to Telegram to be read (ADR 0021), or null. */
   reviewSentAt: string | null
+  /** Set when the post was scheduled from Telegram (ADR 0022): approved, so no longer editable here. */
+  scheduledAt: string | null
 }
 
 /** One room, org-scoped: a room of another Org comes back as null, the same as
@@ -284,10 +293,10 @@ export async function getDraftJob(orgId: string, propertyId: string): Promise<Dr
   const supabase = await createClient()
   const { data, error } = await supabase
     .from('fb_post_jobs')
-    .select('id, message, comment, image_paths, tg_review_sent_at')
+    .select('id, message, comment, image_paths, tg_review_sent_at, status, scheduled_at')
     .eq('org_id', orgId)
     .eq('property_id', propertyId)
-    .eq('status', 'draft')
+    .in('status', ['draft', 'scheduled'])
     .maybeSingle()
   if (error) throw error
   if (!data) return null
@@ -297,5 +306,6 @@ export async function getDraftJob(orgId: string, propertyId: string): Promise<Dr
     comment: data.comment,
     imageCount: data.image_paths?.length ?? 0,
     reviewSentAt: data.tg_review_sent_at,
+    scheduledAt: data.status === 'scheduled' ? data.scheduled_at : null,
   }
 }

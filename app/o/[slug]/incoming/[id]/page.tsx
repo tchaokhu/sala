@@ -148,7 +148,16 @@ export default async function IncomingRoomPage({ params }: { params: Promise<{ s
               {room.property.title}
             </Link>
           </p>
-          {draft ? (
+          {draft?.scheduledAt ? (
+            <div className="flex flex-col gap-2 text-sm">
+              <p>
+                Scheduled from Telegram for{' '}
+                {new Date(draft.scheduledAt).toLocaleString('en-GB', { timeZone: 'Asia/Bangkok', dateStyle: 'medium', timeStyle: 'short' })}{' '}
+                (Bangkok). Sala posts it then, with the English comment. To change it, press Cancel schedule under it in Telegram.
+              </p>
+              <p className="whitespace-pre-wrap rounded-lg border border-border p-3">{draft.message}</p>
+            </div>
+          ) : draft ? (
             <DraftForm slug={slug} roomId={room.id} draft={draft} />
           ) : (
             <p className="text-sm text-muted">

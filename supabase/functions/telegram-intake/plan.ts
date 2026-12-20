@@ -281,20 +281,34 @@ export function startReply(chatId: number, privateChat: boolean): string {
 // A draft Page post goes to one chat, TELEGRAM_REVIEW_CHAT_ID: Nut's private
 // chat with the bot, or the team group. It arrives as the photos, the Thai
 // post, then the English comment with the buttons. "Post to the Page" asks once
-// more before anything is published. In a private chat only its owner can
-// press; in a group, anyone in that group can, and the reply names who posted.
+// more, to post now or at a time chosen with buttons (ADR 0022), before
+// anything is published. In a private chat only its owner can press; in a
+// group, anyone in that group can, and the reply names who posted.
 
 /** Telegram's limit for one message's text. */
 const MAX_TEXT = 4096
 /** Telegram's limit for one album, and the Page's for one post. */
 export const MAX_REVIEW_PHOTOS = 10
 
-export type ReviewAction = 'ask' | 'confirm' | 'cancel'
-const ACTION_CODE: Record<ReviewAction, string> = { ask: 'p', confirm: 'c', cancel: 'x' }
+export type ReviewAction = 'ask' | 'confirm' | 'cancel' | 'when' | 'unschedule'
+export type ScheduleAction = 'day' | 'slot' | 'schedule'
+const ACTION_CODE: Record<ReviewAction, string> = { ask: 'p', confirm: 'c', cancel: 'x', when: 't', unschedule: 'u' }
+const SCHEDULE_CODE: Record<ScheduleAction, string> = { day: 'd', slot: 's', schedule: 'k' }
+const CODE_ACTION: Record<string, ReviewAction | ScheduleAction> = {
+  p: 'ask', c: 'confirm', x: 'cancel', t: 'when', u: 'unschedule', d: 'day', s: 'slot', k: 'schedule',
+}
 
 /** A button's data: one letter and the job id, well inside Telegram's 64 bytes. */
 export function reviewButtonData(action: ReviewAction, jobId: string): string {
   return `${ACTION_CODE[action]}:${jobId}`
+}
+
+/**
+ * A scheduling button's data: one letter, a Bangkok day (yyyymmdd) or minute
+ * (yyyymmddhhmm), and the job id. At most 2 + 12 + 1 + 36 = 51 bytes.
+ */
+export function scheduleButtonData(action: ScheduleAction, when: string, jobId: string): string {
+  return `${SCHEDULE_CODE[action]}:${when}:${jobId}`
 }
 
 export type CallbackPlan =
@@ -303,13 +317,18 @@ export type CallbackPlan =
   | {
       kind: 'review'
       queryId: string
-      action: ReviewAction
+      action: ReviewAction | ScheduleAction
       jobId: string
+      /** For day: yyyymmdd. For slot and schedule: yyyymmddhhmm, Bangkok time. */
+      when: string | null
       chatId: number
       messageId: number
       /** Who pressed, as Telegram names them, for the reply after posting. */
       pressedBy: string | null
     }
+
+const PLAIN_BUTTON = /^([pcxtu]):([0-9a-f-]{36})$/i
+const TIMED_BUTTON = /^([dsk]):(\d{8}|\d{12}):([0-9a-f-]{36})$/i
 
 /**
  * What to do with a button press. A press counts only on a message in the
@@ -321,25 +340,152 @@ export type CallbackPlan =
 export function planCallback(update: TgUpdate, reviewChatId: number | null): CallbackPlan {
   const q = update.callback_query
   if (!q) return { kind: 'ignore', why: 'not a button press' }
-  const match = /^([pcx]):([0-9a-f-]{36})$/i.exec(q.data ?? '')
-  if (!match || !UUID_RE.test(match[2])) return { kind: 'ignore', why: 'not a review button' }
+  const data = q.data ?? ''
+  const plain = PLAIN_BUTTON.exec(data)
+  const timed = plain ? null : TIMED_BUTTON.exec(data)
+  const code = (plain?.[1] ?? timed?.[1] ?? '').toLowerCase()
+  const jobId = (plain?.[2] ?? timed?.[3] ?? '').toLowerCase()
+  const when = timed?.[2] ?? null
+  if (!code || !UUID_RE.test(jobId)) return { kind: 'ignore', why: 'not a review button' }
+  if (code === 'd' && when?.length !== 8) return { kind: 'ignore', why: 'not a day' }
+  if ((code === 's' || code === 'k') && when?.length !== 12) return { kind: 'ignore', why: 'not a time' }
+  if (when !== null && bangkokToDate(when) === null) return { kind: 'ignore', why: 'not a real date' }
+
   const inReviewChat = reviewChatId !== null && q.message?.chat.id === reviewChatId
   const privateChat = reviewChatId !== null && reviewChatId > 0
   if (!inReviewChat || !q.message || q.from.is_bot || (privateChat && q.from.id !== reviewChatId)) {
     return { kind: 'refuse', queryId: q.id }
   }
-  const action = ({ p: 'ask', c: 'confirm', x: 'cancel' } as const)[match[1].toLowerCase() as 'p' | 'c' | 'x']
   const name = [q.from.first_name, q.from.last_name].filter(Boolean).join(' ').trim() || q.from.username || ''
   return {
     kind: 'review',
     queryId: q.id,
-    action,
-    jobId: match[2].toLowerCase(),
+    action: CODE_ACTION[code],
+    jobId,
+    when,
     chatId: q.message.chat.id,
     messageId: q.message.message_id,
     pressedBy: name.slice(0, 100) || null,
   }
 }
+
+// --- Scheduling (ADR 0022) ---------------------------------------------------
+//
+// Telegram has no date picker for a bot, so the time is chosen with buttons:
+// a day in the next week, then one of a few times in Bangkok. Bangkok has no
+// daylight saving, so a Bangkok wall time is always UTC+7.
+
+const BANGKOK_OFFSET_MS = 7 * 3600 * 1000
+/** How far ahead a post can be scheduled. */
+export const SCHEDULE_DAYS = 7
+/** The times on offer, Bangkok hours. */
+export const SCHEDULE_HOURS = [8, 10, 12, 15, 18, 20]
+/** A slot closer than this to now is not offered: the run that posts goes every five minutes. */
+export const SCHEDULE_LEAD_MS = 15 * 60 * 1000
+
+const TH_WEEKDAY = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.']
+const TH_MONTH = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.']
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+/** The Bangkok calendar day of an instant, as yyyymmdd. */
+export function bangkokDay(at: Date): string {
+  const b = new Date(at.getTime() + BANGKOK_OFFSET_MS)
+  return `${b.getUTCFullYear()}${pad(b.getUTCMonth() + 1)}${pad(b.getUTCDate())}`
+}
+
+/** yyyymmdd or yyyymmddhhmm in Bangkok to the instant, or null when it is not a real date. */
+export function bangkokToDate(when: string): Date | null {
+  const m = /^(\d{4})(\d{2})(\d{2})(?:(\d{2})(\d{2}))?$/.exec(when)
+  if (!m) return null
+  const [y, mo, d, h, mi] = [m[1], m[2], m[3], m[4] ?? '00', m[5] ?? '00'].map(Number)
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null
+  const utc = Date.UTC(y, mo - 1, d, h, mi) - BANGKOK_OFFSET_MS
+  const back = new Date(utc + BANGKOK_OFFSET_MS)
+  if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return null
+  return new Date(utc)
+}
+
+/** "ศ. 25 ธ.ค." or with the time, "ศ. 25 ธ.ค. 18:00", in Bangkok. */
+export function bangkokLabel(at: Date, withTime = true): string {
+  const b = new Date(at.getTime() + BANGKOK_OFFSET_MS)
+  const day = `${TH_WEEKDAY[b.getUTCDay()]} ${b.getUTCDate()} ${TH_MONTH[b.getUTCMonth()]}`
+  return withTime ? `${day} ${pad(b.getUTCHours())}:${pad(b.getUTCMinutes())}` : day
+}
+
+/** The slots of one Bangkok day still far enough ahead, as yyyymmddhhmm. */
+export function slotsFor(day: string, now: Date): string[] {
+  return SCHEDULE_HOURS.map(h => `${day}${pad(h)}00`).filter(w => {
+    const at = bangkokToDate(w)
+    return at !== null && at.getTime() - now.getTime() >= SCHEDULE_LEAD_MS
+  })
+}
+
+/** The days on offer: today (if it has a slot left) and the next week, as yyyymmdd. */
+export function daysFor(now: Date): string[] {
+  const out: string[] = []
+  for (let i = 0; i < SCHEDULE_DAYS; i++) {
+    const day = bangkokDay(new Date(now.getTime() + i * 86400000))
+    if (slotsFor(day, now).length) out.push(day)
+  }
+  return out
+}
+
+/** Whether a chosen time may be scheduled: a slot on offer at the moment it is pressed. */
+export function isSchedulable(when: string, now: Date): boolean {
+  const day = when.slice(0, 8)
+  return daysFor(now).includes(day) && slotsFor(day, now).includes(when)
+}
+
+function rows<T>(items: T[], perRow: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < items.length; i += perRow) out.push(items.slice(i, i + perRow))
+  return out
+}
+
+export function dayButtons(jobId: string, now: Date): { inline_keyboard: InlineButton[][] } {
+  const today = bangkokDay(now)
+  const tomorrow = bangkokDay(new Date(now.getTime() + 86400000))
+  const days = daysFor(now).map(d => ({
+    text: d === today ? 'วันนี้' : d === tomorrow ? 'พรุ่งนี้' : bangkokLabel(bangkokToDate(d)!, false),
+    callback_data: scheduleButtonData('day', d, jobId),
+  }))
+  return { inline_keyboard: [...rows(days, 3), [{ text: '« ย้อนกลับ', callback_data: reviewButtonData('ask', jobId) }]] }
+}
+
+export function slotButtons(jobId: string, day: string, now: Date): { inline_keyboard: InlineButton[][] } {
+  const slots = slotsFor(day, now).map(w => ({ text: `${w.slice(8, 10)}:${w.slice(10, 12)}`, callback_data: scheduleButtonData('slot', w, jobId) }))
+  return { inline_keyboard: [...rows(slots, 3), [{ text: '« เลือกวันใหม่', callback_data: reviewButtonData('when', jobId) }]] }
+}
+
+export function scheduleConfirmButtons(jobId: string, when: string): { inline_keyboard: InlineButton[][] } {
+  const at = bangkokToDate(when)!
+  return {
+    inline_keyboard: [
+      [{ text: `ยืนยัน ตั้งเวลา ${bangkokLabel(at)}`, callback_data: scheduleButtonData('schedule', when, jobId) }],
+      [{ text: '« เลือกเวลาใหม่', callback_data: reviewButtonData('when', jobId) }],
+    ],
+  }
+}
+
+export function scheduledReply(at: Date, pressedBy: string | null): string {
+  return `⏰ ตั้งเวลาโพสต์ลงเพจ ${bangkokLabel(at)} แล้ว${pressedBy ? ` โดย ${pressedBy}` : ''}\nถึงเวลาแล้ว Sala จะโพสต์และลงคอมเมนต์ภาษาอังกฤษให้เอง`
+}
+
+export function unscheduleButtons(jobId: string): { inline_keyboard: InlineButton[][] } {
+  return { inline_keyboard: [[{ text: 'ยกเลิกการตั้งเวลา', callback_data: reviewButtonData('unschedule', jobId) }]] }
+}
+
+export function scheduledPostedReply(postUrl: string | null, scheduledBy: string | null): string {
+  const who = scheduledBy ? ` (ตั้งเวลาโดย ${scheduledBy})` : ''
+  return `✅ โพสต์ลงเพจตามเวลาแล้ว${who}${postUrl ? ` ${postUrl}` : ''}`
+}
+
+export const REVIEW_PAST_REPLY = 'เวลานั้นผ่านไปแล้ว หรือใกล้เกินไป ยังไม่ได้ตั้งเวลา กดโพสต์ลงเพจแล้วเลือกเวลาใหม่ได้'
+export const REVIEW_UNSCHEDULED_REPLY = 'ยกเลิกการตั้งเวลาแล้ว ร่างกลับไปรอโพสต์ กดปุ่มใต้ร่างเพื่อโพสต์หรือตั้งเวลาใหม่ได้'
+export const REVIEW_NOT_SCHEDULED_TOAST = 'โพสต์นี้ไม่ได้ตั้งเวลาไว้แล้ว'
+export const SCHEDULE_PICK_DAY_TOAST = 'เลือกวันที่จะโพสต์'
+export const SCHEDULE_PICK_TIME_TOAST = 'เลือกเวลา (เวลาไทย)'
 
 /** Fit a text into one message, saying where the rest is when it is cut. */
 function fit(text: string): string {
@@ -381,15 +527,16 @@ export function reviewButtons(
       inline_keyboard: [
         [
           { text: 'ยืนยัน โพสต์เลย', callback_data: reviewButtonData('confirm', jobId) },
-          { text: 'ยกเลิก', callback_data: reviewButtonData('cancel', jobId) },
+          { text: 'ตั้งเวลา', callback_data: reviewButtonData('when', jobId) },
         ],
+        [{ text: 'ยกเลิก', callback_data: reviewButtonData('cancel', jobId) }],
       ],
     }
   }
   return { inline_keyboard: [[{ text: 'โพสต์ลงเพจ', callback_data: reviewButtonData('ask', jobId) }, ...edit]] }
 }
 
-export const REVIEW_ASK_TOAST = 'กดยืนยันอีกครั้งเพื่อโพสต์ลงเพจ'
+export const REVIEW_ASK_TOAST = 'โพสต์เลย หรือตั้งเวลาโพสต์'
 export const REVIEW_REFUSED_TOAST = 'ปุ่มนี้ใช้ได้เฉพาะในแชทที่บอทส่งร่างไป'
 export const REVIEW_GONE_REPLY = 'ร่างนี้โพสต์ไปแล้ว หรือถูกลบไปแล้ว ไม่ได้โพสต์ซ้ำ'
 export const REVIEW_CHANGED_REPLY =

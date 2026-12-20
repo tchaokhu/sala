@@ -35,7 +35,34 @@ missing permission) and never contains the token.
 A job inserted with `status = 'draft'` is a proposal and is never published.
 A Member confirms it in Sala, on the Incoming Room's page, which moves it to
 `pending` and runs it (docs/agents/incoming-rooms.md, ADR 0020). A Property can
-have one draft, pending or running job at a time.
+have one draft, scheduled, pending or running job at a time.
+
+## Scheduled posts (ADR 0022)
+
+The team can schedule a draft from the Telegram group. The job sits in
+`status = 'scheduled'` with `scheduled_at` and is posted by telegram-intake
+`run_due`, which pg_cron calls every five minutes. An agent never schedules or
+unschedules a job itself, and never moves a `scheduled` job by hand.
+
+One-time setup, by a person, after migration 0029 is on the project:
+
+1. Supabase → Database → Extensions: turn on `pg_cron` (`pg_net` is already on).
+2. Run once in the SQL editor:
+
+```sql
+select cron.schedule(
+  'fb-post-run-due',
+  '*/5 * * * *',
+  $$select net.http_post(
+      url     := 'https://<project-ref>.supabase.co/functions/v1/telegram-intake',
+      body    := '{"action":"run_due"}'::jsonb,
+      headers := '{"Content-Type":"application/json"}'::jsonb
+    )$$
+);
+```
+
+Check it ran: `select * from cron.job_run_details order by start_time desc limit 5;`
+Stop it: `select cron.unschedule('fb-post-run-due');`
 
 ## Publishing one approved post
 

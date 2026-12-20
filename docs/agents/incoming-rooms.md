@@ -72,5 +72,5 @@ select net.http_post(
 ```
 
 The review chat is the team group: anyone there can post it with the buttons
-under it, or a Member can edit it in Sala. A 409 answer means no review chat is set yet: the draft is still on the
+under it, now or at a time they pick (ADR 0022), or a Member can edit it in Sala. A 409 answer means no review chat is set yet: the draft is still on the
 room's page.

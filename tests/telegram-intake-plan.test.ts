@@ -13,7 +13,20 @@ import {
   pickPhoto,
   planCallback,
   planUpdate,
+  bangkokDay,
+  bangkokLabel,
+  bangkokToDate,
+  dayButtons,
+  daysFor,
+  isSchedulable,
   reviewButtonData,
+  scheduleButtonData,
+  scheduleConfirmButtons,
+  scheduledPostedReply,
+  scheduledReply,
+  slotButtons,
+  slotsFor,
+  unscheduleButtons,
   reviewButtons,
   reviewCommentText,
   reviewPhotos,
@@ -246,7 +259,11 @@ describe('draft review (ADR 0021)', () => {
     expect(start.inline_keyboard[0].map(b => b.text)).toEqual(['โพสต์ลงเพจ', 'แก้ใน Sala'])
     expect(start.inline_keyboard[0][0].callback_data).toBe(reviewButtonData('ask', JOB))
     const asking = reviewButtons('asking', JOB, null)
-    expect(asking.inline_keyboard[0].map(b => b.callback_data)).toEqual([reviewButtonData('confirm', JOB), reviewButtonData('cancel', JOB)])
+    expect(asking.inline_keyboard.flat().map(b => b.callback_data)).toEqual([
+      reviewButtonData('confirm', JOB),
+      reviewButtonData('when', JOB),
+      reviewButtonData('cancel', JOB),
+    ])
     expect(reviewButtons('start', JOB, null).inline_keyboard[0]).toHaveLength(1)
   })
 
@@ -268,5 +285,96 @@ describe('draft review (ADR 0021)', () => {
     expect(roomPageUrl('http://sala.example', 'cozy-keys', 'r1')).toBeNull()
     expect(roomPageUrl(null, 'cozy-keys', 'r1')).toBeNull()
     expect(roomPageUrl('https://sala.example', 'cozy-keys', null)).toBeNull()
+  })
+})
+
+describe('scheduling a Page post (ADR 0022)', () => {
+  const NUT = 777001
+  const JOB = '3fb578a4-1cb3-492b-9db3-6ea81521fe38'
+  const press = (data: string) =>
+    planCallback(
+      { update_id: 9, callback_query: { id: 'q3', from: { id: 42, first_name: 'Dear' }, data, message: { message_id: 70, chat: { id: GROUP, type: 'supergroup' } } } },
+      GROUP,
+    )
+  // Sat 26 Dec 2026, 13:30 in Bangkok.
+  const NOW = new Date('2026-12-26T06:30:00Z')
+
+  it('reads Bangkok wall time as UTC+7, and refuses dates that do not exist', () => {
+    expect(bangkokToDate('202612261800')?.toISOString()).toBe('2026-12-26T11:00:00.000Z')
+    expect(bangkokToDate('20261227')?.toISOString()).toBe('2026-12-26T17:00:00.000Z')
+    expect(bangkokToDate('202602300800')).toBeNull()
+    expect(bangkokToDate('202612262460')).toBeNull()
+    expect(bangkokDay(new Date('2026-12-26T17:30:00Z'))).toBe('20261227')
+    expect(bangkokLabel(bangkokToDate('202612261800')!)).toBe('ส. 26 ธ.ค. 18:00')
+  })
+
+  it('offers only the slots still ahead today, and the next week', () => {
+    expect(slotsFor('20261226', NOW)).toEqual(['202612261500', '202612261800', '202612262000'])
+    // 14:50 is not offered: the run that posts goes every five minutes.
+    expect(slotsFor('20261226', new Date('2026-12-26T07:50:00Z'))).toEqual(['202612261800', '202612262000'])
+    expect(daysFor(NOW)).toEqual(['20261226', '20261227', '20261228', '20261229', '20261230', '20261231', '20270101'])
+    // Late at night, today has nothing left and drops out.
+    expect(daysFor(new Date('2026-12-26T14:00:00Z'))[0]).toBe('20261227')
+  })
+
+  it('accepts a time only while it is on offer', () => {
+    expect(isSchedulable('202612261800', NOW)).toBe(true)
+    expect(isSchedulable('202612261200', NOW)).toBe(false)
+    expect(isSchedulable('202612261730', NOW)).toBe(false)
+    expect(isSchedulable('202701081800', NOW)).toBe(false)
+  })
+
+  it('reads the scheduling buttons, with the day or time', () => {
+    expect(press(reviewButtonData('when', JOB))).toMatchObject({ kind: 'review', action: 'when', jobId: JOB, when: null })
+    expect(press(scheduleButtonData('day', '20261227', JOB))).toMatchObject({ action: 'day', when: '20261227' })
+    expect(press(scheduleButtonData('slot', '202612271800', JOB))).toMatchObject({ action: 'slot', when: '202612271800' })
+    expect(press(scheduleButtonData('schedule', '202612271800', JOB))).toMatchObject({ action: 'schedule', when: '202612271800', pressedBy: 'Dear' })
+    expect(press(reviewButtonData('unschedule', JOB))).toMatchObject({ action: 'unschedule' })
+  })
+
+  it('ignores a day or time that does not fit its button', () => {
+    expect(press(`d:202612271800:${JOB}`).kind).toBe('ignore')
+    expect(press(`k:20261227:${JOB}`).kind).toBe('ignore')
+    expect(press(`k:202602301800:${JOB}`).kind).toBe('ignore')
+    expect(press(`t:20261227:${JOB}`).kind).toBe('ignore')
+  })
+
+  it('refuses scheduling from anywhere but the review chat', () => {
+    const elsewhere = planCallback(
+      { update_id: 9, callback_query: { id: 'q4', from: { id: 42 }, data: scheduleButtonData('schedule', '202612271800', JOB), message: { message_id: 70, chat: { id: -1009999999999, type: 'supergroup' } } } },
+      GROUP,
+    )
+    expect(elsewhere).toEqual({ kind: 'refuse', queryId: 'q4' })
+    const privateOther = planCallback(
+      { update_id: 9, callback_query: { id: 'q5', from: { id: 42 }, data: reviewButtonData('when', JOB), message: { message_id: 70, chat: { id: NUT, type: 'private' } } } },
+      NUT,
+    )
+    expect(privateOther).toEqual({ kind: 'refuse', queryId: 'q5' })
+  })
+
+  it('keeps every button inside Telegram\'s 64 bytes', () => {
+    const all = [
+      ...dayButtons(JOB, NOW).inline_keyboard.flat(),
+      ...slotButtons(JOB, '20261227', NOW).inline_keyboard.flat(),
+      ...scheduleConfirmButtons(JOB, '202612271800').inline_keyboard.flat(),
+      ...unscheduleButtons(JOB).inline_keyboard.flat(),
+    ]
+    for (const b of all) expect(new TextEncoder().encode(b.callback_data!).length).toBeLessThanOrEqual(64)
+  })
+
+  it('lays out the days and times, each with a way back', () => {
+    const days = dayButtons(JOB, NOW).inline_keyboard
+    expect(days.flat().map(b => b.text).slice(0, 3)).toEqual(['วันนี้', 'พรุ่งนี้', 'จ. 28 ธ.ค.'])
+    expect(days.at(-1)![0].callback_data).toBe(reviewButtonData('ask', JOB))
+    const times = slotButtons(JOB, '20261227', NOW).inline_keyboard
+    expect(times.flat().map(b => b.text)).toEqual(['08:00', '10:00', '12:00', '15:00', '18:00', '20:00', '« เลือกวันใหม่'])
+    const confirm = scheduleConfirmButtons(JOB, '202612271800').inline_keyboard
+    expect(confirm[0][0]).toEqual({ text: 'ยืนยัน ตั้งเวลา อา. 27 ธ.ค. 18:00', callback_data: scheduleButtonData('schedule', '202612271800', JOB) })
+  })
+
+  it('says when it will post, who set it, and when it went up', () => {
+    expect(scheduledReply(bangkokToDate('202612271800')!, 'Dear')).toMatch(/^⏰ ตั้งเวลาโพสต์ลงเพจ อา\. 27 ธ\.ค\. 18:00 แล้ว โดย Dear\n.*Meta Business Suite/)
+    expect(scheduledPostedReply('https://fb.example/p/1', 'Dear')).toBe('✅ โพสต์ลงเพจตามเวลาแล้ว (ตั้งเวลาโดย Dear) https://fb.example/p/1')
+    expect(scheduledPostedReply(null, null)).toBe('✅ โพสต์ลงเพจตามเวลาแล้ว')
   })
 })

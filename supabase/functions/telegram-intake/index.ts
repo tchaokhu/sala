@@ -9,6 +9,10 @@
 //                                          No session needed: it can only send an existing draft, once,
 //                                          to the one chat the secret names. With a Member's session and
 //                                          "resend": true it sends the draft again.
+//   POST {"action":"run_due"}              looks at the posts waiting in Meta's schedule (ADR 0022):
+//                                          adds the comment to those now live and tells the group. No
+//                                          session: pg_cron calls it every five minutes, and it can
+//                                          only finish what Meta has already published.
 //
 // Secrets (Supabase → Edge Functions → Secrets):
 //   TELEGRAM_BOT_TOKEN  from BotFather. Never in the repo, never in a log, never in chat.
@@ -33,9 +37,21 @@ import {
   REVIEW_CHANGED_REPLY,
   REVIEW_FAILED_REPLY,
   REVIEW_GONE_REPLY,
+  REVIEW_NOT_SCHEDULED_REPLY,
+  REVIEW_PAST_REPLY,
   REVIEW_REFUSED_TOAST,
+  REVIEW_SCHEDULE_FAILED_REPLY,
+  REVIEW_UNSCHEDULED_REPLY,
+  REVIEW_UNSCHEDULE_FAILED_REPLY,
+  SCHEDULED_REMOVED_REPLY,
+  SCHEDULE_PICK_DAY_TOAST,
+  SCHEDULE_PICK_TIME_TOAST,
   type CallbackPlan,
   UUID_RE,
+  bangkokToDate,
+  dayButtons,
+  daysFor,
+  isSchedulable,
   type PhotoToFetch,
   type StatusRow,
   type TgUpdate,
@@ -50,8 +66,13 @@ import {
   reviewPostedReply,
   roomPageUrl,
   sameSecret,
+  scheduleConfirmButtons,
+  scheduledPostedReply,
+  scheduledReply,
+  slotButtons,
   startReply,
   statusReply,
+  unscheduleButtons,
   webhookSecret,
 } from './plan.ts'
 
@@ -109,8 +130,10 @@ Deno.serve(async (req: Request) => {
   }
   const user = await caller(req)
   try {
-    // The one action without a session: a routine sends the draft it just wrote.
+    // The two actions without a session: a routine sends the draft it just wrote,
+    // and pg_cron finishes what Meta has published.
     if (input.action === 'review') return await review(user, String(input.job_id ?? ''), input.resend === true)
+    if (input.action === 'run_due') return await runDue()
     if (!user) return json({ error: 'sign in first' }, 401)
     if (input.action === 'connect') return await connect(user, String(input.org_id ?? ''))
     if (input.action === 'notify') return await notify(user, String(input.room_id ?? ''))
@@ -414,58 +437,216 @@ async function pressed(orgId: string, plan: CallbackPlan) {
     await telegram('answerCallbackQuery', { callback_query_id: plan.queryId, text: REVIEW_REFUSED_TOAST })
     return
   }
-  const { queryId, action, jobId, chatId, messageId, pressedBy } = plan
-
-  if (action === 'ask' || action === 'cancel') {
-    const url = action === 'cancel' ? await editUrl(orgId, jobId) : null
-    await telegram('editMessageReplyMarkup', {
+  const { queryId, action, jobId, when, chatId, messageId, pressedBy } = plan
+  const now = new Date()
+  const buttons = (reply_markup: unknown, text?: string) =>
+    Promise.all([
+      telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup }).catch(() => {}),
+      telegram('answerCallbackQuery', { callback_query_id: queryId, text }),
+    ])
+  const say = (text: string, reply_markup?: unknown) =>
+    telegram('sendMessage', {
       chat_id: chatId,
-      message_id: messageId,
-      reply_markup: reviewButtons(action === 'ask' ? 'asking' : 'start', jobId, url),
-    }).catch(() => {})
-    await telegram('answerCallbackQuery', {
-      callback_query_id: queryId,
-      text: action === 'ask' ? REVIEW_ASK_TOAST : undefined,
+      text,
+      reply_markup,
+      reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
     })
+
+  // Moving between the buttons changes nothing in Sala.
+  if (action === 'ask') return void (await buttons(reviewButtons('asking', jobId, null), REVIEW_ASK_TOAST))
+  if (action === 'cancel') return void (await buttons(reviewButtons('start', jobId, await editUrl(orgId, jobId))))
+  if (action === 'when') return void (await buttons(dayButtons(jobId, now), SCHEDULE_PICK_DAY_TOAST))
+  if (action === 'day') {
+    if (!daysFor(now).includes(when!)) return void (await buttons(dayButtons(jobId, now), REVIEW_PAST_REPLY))
+    return void (await buttons(slotButtons(jobId, when!, now), SCHEDULE_PICK_TIME_TOAST))
+  }
+  if (action === 'slot') {
+    if (!isSchedulable(when!, now)) return void (await buttons(dayButtons(jobId, now), REVIEW_PAST_REPLY))
+    return void (await buttons(scheduleConfirmButtons(jobId, when!)))
+  }
+
+  const sb = admin()
+  if (action === 'unschedule') {
+    await telegram('answerCallbackQuery', { callback_query_id: queryId, text: 'กำลังยกเลิก…' })
+    const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/fb-post`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
+      body: JSON.stringify({ action: 'unschedule', job_id: jobId, org_id: orgId }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (res.status === 404) {
+      await telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {})
+      return void (await say(REVIEW_NOT_SCHEDULED_REPLY))
+    }
+    if (!res.ok || !body.ok) {
+      console.error('telegram-intake unschedule: fb-post', res.status, body.error ?? '')
+      return void (await say(REVIEW_UNSCHEDULE_FAILED_REPLY))
+    }
+    await telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {})
+    // The draft is as it was sent, so its own buttons work again.
+    if (body.tg_reply_chat_id && body.tg_reply_message_id) {
+      await telegram('editMessageReplyMarkup', {
+        chat_id: body.tg_reply_chat_id,
+        message_id: body.tg_reply_message_id,
+        reply_markup: reviewButtons('start', jobId, await editUrl(orgId, jobId)),
+      }).catch(() => {})
+    }
+    await say(`${REVIEW_UNSCHEDULED_REPLY}${pressedBy ? ` (โดย ${pressedBy})` : ''}`)
     return
   }
 
-  // confirm: the approval. The buttons go first, so a second press finds nothing.
-  await telegram('answerCallbackQuery', { callback_query_id: queryId, text: 'กำลังโพสต์…' })
-  await telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {})
-  const say = (text: string) =>
-    telegram('sendMessage', { chat_id: chatId, text, reply_parameters: { message_id: messageId, allow_sending_without_reply: true } })
+  // confirm and schedule are the approval. The buttons go first, so a second press finds nothing.
+  await buttons({ inline_keyboard: [] }, action === 'confirm' ? 'กำลังโพสต์…' : 'กำลังตั้งเวลา…')
 
-  const sb = admin()
+  if (action === 'schedule') {
+    const at = bangkokToDate(when!)
+    // Meta takes a time at least ten minutes ahead; the slot was further ahead when it was offered.
+    if (!at || at.getTime() - now.getTime() < 11 * 60_000) {
+      await telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: reviewButtons('asking', jobId, null) }).catch(() => {})
+      return void (await say(REVIEW_PAST_REPLY))
+    }
+    const { data, error } = await sb.rpc('fb_post_job_schedule_reviewed', {
+      p_job: jobId,
+      p_org: orgId,
+      p_at: at.toISOString(),
+      p_by: pressedBy,
+      p_chat: chatId,
+      p_message: messageId,
+    })
+    if (error) throw new Error(`schedule_reviewed: ${error.message}`)
+    const outcome = (data as { outcome: string }[] | null)?.[0]?.outcome
+    if (!outcome || outcome === 'gone') return void (await say(REVIEW_GONE_REPLY))
+    if (outcome === 'changed') return void (await say(REVIEW_CHANGED_REPLY))
+    if (outcome === 'past') {
+      await telegram('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: reviewButtons('asking', jobId, null) }).catch(() => {})
+      return void (await say(REVIEW_PAST_REPLY))
+    }
+    // Approved with a time: fb-post puts it in the Page's scheduled posts.
+    const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/fb-post`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ job_id: jobId }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok || !body.scheduled) {
+      console.error('telegram-intake schedule: fb-post', res.status, body.error ?? '')
+      return void (await say(REVIEW_SCHEDULE_FAILED_REPLY))
+    }
+    await say(scheduledReply(at, pressedBy), unscheduleButtons(jobId))
+    return
+  }
+
   const { data, error } = await sb.rpc('fb_post_job_confirm_reviewed', { p_job: jobId, p_org: orgId })
   if (error) throw new Error(`confirm_reviewed: ${error.message}`)
   const outcome = (data as { outcome: string; property_id: string | null }[] | null)?.[0]
   if (!outcome || outcome.outcome === 'gone') return void (await say(REVIEW_GONE_REPLY))
   if (outcome.outcome === 'changed') return void (await say(REVIEW_CHANGED_REPLY))
+  await postNow(sb, orgId, jobId, outcome.property_id, url => say(reviewPostedReply(url, pressedBy)), () => say(REVIEW_FAILED_REPLY))
+}
 
+/**
+ * Carry out an approved post: fb-post publishes it and adds the comment, then
+ * the room's sender hears in the group, as Confirm in Sala does.
+ */
+async function postNow(
+  sb: SupabaseClient,
+  orgId: string,
+  jobId: string,
+  propertyId: string | null,
+  posted: (url: string | null) => Promise<unknown>,
+  failed: () => Promise<unknown>,
+) {
   const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/fb-post`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ job_id: jobId }),
   })
-  const posted = await res.json().catch(() => ({}))
-  if (!res.ok || !posted.ok) {
-    console.error('telegram-intake review: fb-post', res.status, posted.error ?? '')
-    return void (await say(REVIEW_FAILED_REPLY))
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok || !body.ok) {
+    console.error('telegram-intake: fb-post', res.status, body.error ?? '')
+    await failed()
+    return
   }
-  await say(reviewPostedReply(posted.post_url ?? null, pressedBy))
+  await posted(body.post_url ?? null)
 
-  // The trigger in 0027 marked the room posted; tell the team, as Confirm in Sala does.
+  // The trigger in 0027 marked the room posted; tell the team.
   const { data: room } = await sb
     .from('incoming_rooms')
     .select('id, post_url, tg_chat_id, tg_first_message_id')
     .eq('org_id', orgId)
-    .eq('property_id', outcome.property_id)
+    .eq('property_id', propertyId)
     .eq('status', 'posted')
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle()
   if (room) await replyPosted(sb, room as PostedRoom).catch(e => console.error('telegram-intake notify', (e as Error).message))
+}
+
+interface ScheduledJob {
+  id: string
+  org_id: string
+  property_id: string
+  scheduled_by: string | null
+  tg_reply_chat_id: number | null
+  tg_reply_message_id: number | null
+}
+
+/**
+ * Look at every post waiting in Meta's schedule (ADR 0022). fb-post adds the
+ * comment to each one Meta has published; the group hears it went up, or that
+ * someone deleted it in Meta Business Suite. Called by pg_cron.
+ */
+async function runDue() {
+  const sb = admin()
+  const { data, error } = await sb
+    .from('fb_post_jobs')
+    .select('id, org_id, property_id, scheduled_by, tg_reply_chat_id, tg_reply_message_id')
+    .eq('status', 'scheduled')
+    .order('scheduled_at')
+    .limit(20)
+  if (error) throw new Error(`scheduled jobs: ${error.message}`)
+  const jobs = (data as ScheduledJob[] | null) ?? []
+  let posted = 0
+  for (const job of jobs) {
+    const say = (text: string) =>
+      job.tg_reply_chat_id
+        ? telegram('sendMessage', {
+            chat_id: job.tg_reply_chat_id,
+            text,
+            reply_parameters: job.tg_reply_message_id
+              ? { message_id: job.tg_reply_message_id, allow_sending_without_reply: true }
+              : undefined,
+          }).catch(e => console.error('telegram-intake run_due: say', (e as Error).message))
+        : Promise.resolve()
+    try {
+      const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/fb-post`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'finish', job_id: job.id }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (body.removed) {
+        await say(SCHEDULED_REMOVED_REPLY)
+        continue
+      }
+      if (!body.posted) continue
+      posted++
+      await say(scheduledPostedReply(body.post_url ?? null, job.scheduled_by))
+      const { data: room } = await sb
+        .from('incoming_rooms')
+        .select('id, post_url, tg_chat_id, tg_first_message_id')
+        .eq('org_id', job.org_id)
+        .eq('property_id', job.property_id)
+        .eq('status', 'posted')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      if (room) await replyPosted(sb, room as PostedRoom).catch(e => console.error('telegram-intake notify', (e as Error).message))
+    } catch (e) {
+      console.error('telegram-intake run_due', job.id, (e as Error).message)
+    }
+  }
+  return json({ ok: true, scheduled: jobs.length, posted })
 }
 
 /** The "edit in Sala" link for a draft, rebuilt when its buttons come back. */

@@ -9,6 +9,9 @@ import {
   MAX_PHOTOS,
   fallbackPostUrl,
   feedParams,
+  isMetaSchedulable,
+  readScheduledPost,
+  scheduledFeedParams,
   pickImagePaths,
   refuseReason,
   todayBangkok,
@@ -112,5 +115,41 @@ describe('todayBangkok', () => {
 describe('fallbackPostUrl', () => {
   it('points at the post by its Graph id', () => {
     expect(fallbackPostUrl('997_123')).toBe('https://www.facebook.com/997_123')
+  })
+})
+
+describe('scheduled posts (ADR 0022)', () => {
+  const now = new Date('2026-12-20T10:00:00Z')
+
+  it('asks Meta to publish at the time, with the photos attached', () => {
+    const at = new Date('2026-12-21T11:00:00Z')
+    expect(scheduledFeedParams('ให้เช่า', ['p1', 'p2'], at)).toEqual({
+      message: 'ให้เช่า',
+      'attached_media[0]': JSON.stringify({ media_fbid: 'p1' }),
+      'attached_media[1]': JSON.stringify({ media_fbid: 'p2' }),
+      published: 'false',
+      scheduled_publish_time: String(at.getTime() / 1000),
+      unpublished_content_type: 'SCHEDULED',
+    })
+  })
+
+  it('keeps to Meta\'s window: ten minutes to thirty days ahead', () => {
+    expect(isMetaSchedulable(new Date(now.getTime() + 10 * 60_000), now)).toBe(false)
+    expect(isMetaSchedulable(new Date(now.getTime() + 15 * 60_000), now)).toBe(true)
+    expect(isMetaSchedulable(new Date(now.getTime() + 30 * 86400_000), now)).toBe(true)
+    expect(isMetaSchedulable(new Date(now.getTime() + 31 * 86400_000), now)).toBe(false)
+  })
+
+  it('reads whether Meta has published it, moved it, or lost it', () => {
+    expect(readScheduledPost({ is_published: true, permalink_url: 'https://fb.example/p/1' }, null)).toEqual({
+      kind: 'live',
+      permalink: 'https://fb.example/p/1',
+    })
+    expect(readScheduledPost({ is_published: false, scheduled_publish_time: 1798020000 }, null)).toEqual({
+      kind: 'waiting',
+      at: new Date(1798020000 * 1000),
+    })
+    expect(readScheduledPost(null, 'graph 1_2: Unsupported get request. Object with ID 1_2 does not exist')).toEqual({ kind: 'gone' })
+    expect(readScheduledPost(null, 'graph 1_2: (#4) Application request limit reached')).toBeNull()
   })
 })

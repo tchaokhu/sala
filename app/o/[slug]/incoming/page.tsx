@@ -94,7 +94,8 @@ function RoomCard({ slug, card, overdue }: { slug: string; card: IncomingCard; o
         {card.status === 'to_approve' && card.matchKind === 'duplicate' && <Tag tone="warn">Already in Sala</Tag>}
         {card.status === 'to_approve' && card.matchKind === 'maybe' && <Tag>Maybe in Sala</Tag>}
         {card.status === 'to_approve' && card.matchKind === 'new' && <Tag>New room</Tag>}
-        {card.status === 'approved' && <Tag tone={card.hasDraft ? 'warn' : 'plain'}>{card.hasDraft ? 'Draft ready to confirm' : 'Waiting for Claude’s draft'}</Tag>}
+        {card.status === 'approved' && card.scheduledAt && <Tag>Post scheduled {sinceBangkok(card.scheduledAt)}</Tag>}
+        {card.status === 'approved' && !card.scheduledAt && <Tag tone={card.hasDraft ? 'warn' : 'plain'}>{card.hasDraft ? 'Draft ready to confirm' : 'Waiting for Claude’s draft'}</Tag>}
         {card.status === 'closed' && card.closedReason && <Tag>{card.closedReason}</Tag>}
       </span>
     </Link>

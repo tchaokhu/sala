@@ -148,7 +148,16 @@ export default async function IncomingRoomPage({ params }: { params: Promise<{ s
               {room.property.title}
             </Link>
           </p>
-          {draft ? (
+          {draft?.scheduledAt ? (
+            <div className="flex flex-col gap-2 text-sm">
+              <p>
+                Scheduled from Telegram for{' '}
+                {new Date(draft.scheduledAt).toLocaleString('en-GB', { timeZone: 'Asia/Bangkok', dateStyle: 'medium', timeStyle: 'short' })}{' '}
+                (Bangkok). It waits in the Page's scheduled posts in Meta Business Suite; Sala adds the English comment once it is live. To change it, press ยกเลิกการตั้งเวลา under it in Telegram.
+              </p>
+              <p className="whitespace-pre-wrap rounded-lg border border-border p-3">{draft.message}</p>
+            </div>
+          ) : draft ? (
             <DraftForm slug={slug} roomId={room.id} draft={draft} />
           ) : (
             <p className="text-sm text-muted">

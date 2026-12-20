@@ -70,6 +70,54 @@ export function feedParams(message: string, mediaIds: string[]): Record<string, 
   return params
 }
 
+/**
+ * Meta takes a scheduled post only for a time 10 minutes to 30 days after the
+ * request (Pages API, Posts). A minute's margin on the near side, for the
+ * photo uploads that come first.
+ */
+export const META_MIN_LEAD_MS = 11 * 60 * 1000
+export const META_MAX_LEAD_MS = 30 * 24 * 3600 * 1000
+
+export function isMetaSchedulable(at: Date, now: Date = new Date()): boolean {
+  const lead = at.getTime() - now.getTime()
+  return lead >= META_MIN_LEAD_MS && lead <= META_MAX_LEAD_MS
+}
+
+/**
+ * The `/feed` parameters for a post Meta publishes by itself at `at` (ADR
+ * 0022). It then shows in the Page's scheduled posts in Meta Business Suite.
+ */
+export function scheduledFeedParams(message: string, mediaIds: string[], at: Date): Record<string, string> {
+  return {
+    ...feedParams(message, mediaIds),
+    published: 'false',
+    scheduled_publish_time: String(Math.floor(at.getTime() / 1000)),
+    unpublished_content_type: 'SCHEDULED',
+  }
+}
+
+/** What Graph says of a scheduled post: gone, live, or still waiting for its (maybe moved) time. */
+export type ScheduledState =
+  | { kind: 'live'; permalink: string | null }
+  | { kind: 'waiting'; at: Date | null }
+  | { kind: 'gone' }
+
+/** Graph's answer for `{post}?fields=is_published,scheduled_publish_time,permalink_url`, or its error text. */
+export function readScheduledPost(got: Record<string, unknown> | null, errorText: string | null): ScheduledState | null {
+  if (errorText !== null) return isMissing(errorText) ? { kind: 'gone' } : null
+  if (!got) return null
+  if (got.is_published === true) {
+    return { kind: 'live', permalink: typeof got.permalink_url === 'string' ? got.permalink_url : null }
+  }
+  const t = Number(got.scheduled_publish_time)
+  return { kind: 'waiting', at: Number.isFinite(t) && t > 0 ? new Date(t * 1000) : null }
+}
+
+/** Graph's error for a post that is no longer there (deleted in Meta Business Suite). */
+export function isMissing(errorText: string): boolean {
+  return /does not exist|cannot be loaded|Unsupported get request|Unsupported delete request/i.test(errorText)
+}
+
 /** Today in Bangkok, as `posted_on` wants it (CLAUDE.md: never toISOString). */
 export function todayBangkok(now: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(now)

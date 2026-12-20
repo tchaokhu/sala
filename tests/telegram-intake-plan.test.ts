@@ -18,6 +18,7 @@ import {
   reviewCommentText,
   reviewPhotos,
   reviewPostText,
+  reviewPostedReply,
   roomPageUrl,
   sameSecret,
   startReply,
@@ -198,12 +199,36 @@ describe('draft review (ADR 0021)', () => {
     expect(press(reviewButtonData('cancel', JOB))).toMatchObject({ kind: 'review', action: 'cancel' })
   })
 
-  it('refuses a press by anyone else, or in another chat', () => {
+  it('refuses a press by anyone else in a private review chat, or in another chat', () => {
     expect(press(reviewButtonData('confirm', JOB), 42)).toEqual({ kind: 'refuse', queryId: 'q1' })
     expect(press(reviewButtonData('confirm', JOB), NUT, GROUP)).toEqual({ kind: 'refuse', queryId: 'q1' })
     expect(
       planCallback({ update_id: 9, callback_query: { id: 'q1', from: { id: NUT }, data: reviewButtonData('confirm', JOB), message: { message_id: 50, chat: { id: NUT, type: 'private' } } } }, null),
     ).toEqual({ kind: 'refuse', queryId: 'q1' })
+  })
+
+  describe('when the review chat is the team group', () => {
+    const inGroup = (from: { id: number; is_bot?: boolean; first_name?: string }, chat = GROUP) =>
+      planCallback(
+        { update_id: 9, callback_query: { id: 'q2', from, data: reviewButtonData('confirm', JOB), message: { message_id: 60, chat: { id: chat, type: 'supergroup' } } } },
+        GROUP,
+      )
+
+    it('lets anyone in the group press, and names who did', () => {
+      expect(inGroup({ id: 42, first_name: 'Dear' })).toMatchObject({ kind: 'review', action: 'confirm', chatId: GROUP, pressedBy: 'Dear' })
+      expect(inGroup({ id: NUT })).toMatchObject({ kind: 'review', pressedBy: null })
+    })
+
+    it('refuses the same button in any other chat, and from a bot', () => {
+      expect(inGroup({ id: 42 }, -1009999999999)).toEqual({ kind: 'refuse', queryId: 'q2' })
+      expect(inGroup({ id: 42 }, 42)).toEqual({ kind: 'refuse', queryId: 'q2' })
+      expect(inGroup({ id: 43, is_bot: true })).toEqual({ kind: 'refuse', queryId: 'q2' })
+    })
+
+    it('says who posted', () => {
+      expect(reviewPostedReply('https://fb.example/p/1', 'Dear')).toBe('✅ โพสต์ลงเพจแล้ว โดย Dear https://fb.example/p/1')
+      expect(reviewPostedReply(null)).toBe('✅ โพสต์ลงเพจแล้ว')
+    })
   })
 
   it('ignores presses that are not review buttons', () => {

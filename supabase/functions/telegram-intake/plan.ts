@@ -35,7 +35,7 @@ export interface TgMessage {
 }
 export interface TgCallbackQuery {
   id: string
-  from: { id: number; is_bot?: boolean }
+  from: { id: number; is_bot?: boolean; first_name?: string; last_name?: string; username?: string }
   /** The bot's own message the button is on. Absent when it is too old for Telegram to send. */
   message?: { message_id: number; chat: { id: number; type: string } }
   data?: string
@@ -279,10 +279,10 @@ export function startReply(chatId: number, privateChat: boolean): string {
 // --- Draft review (ADR 0021) -------------------------------------------------
 //
 // A draft Page post goes to one chat, TELEGRAM_REVIEW_CHAT_ID: Nut's private
-// chat with the bot by default. It arrives as the photos, the Thai post, then
-// the English comment with the buttons. "Post to the Page" asks once more
-// before anything is published, and only the person whose private chat it is
-// can press either.
+// chat with the bot, or the team group. It arrives as the photos, the Thai
+// post, then the English comment with the buttons. "Post to the Page" asks once
+// more before anything is published. In a private chat only its owner can
+// press; in a group, anyone in that group can, and the reply names who posted.
 
 /** Telegram's limit for one message's text. */
 const MAX_TEXT = 4096
@@ -300,29 +300,36 @@ export function reviewButtonData(action: ReviewAction, jobId: string): string {
 export type CallbackPlan =
   | { kind: 'ignore'; why: string }
   | { kind: 'refuse'; queryId: string }
-  | { kind: 'review'; queryId: string; action: ReviewAction; jobId: string; chatId: number; messageId: number }
+  | {
+      kind: 'review'
+      queryId: string
+      action: ReviewAction
+      jobId: string
+      chatId: number
+      messageId: number
+      /** Who pressed, as Telegram names them, for the reply after posting. */
+      pressedBy: string | null
+    }
 
 /**
- * What to do with a button press. Only a press in the review chat, by the
- * person that chat belongs to, does anything. In a private chat the chat id is
- * the person's own id, so a review chat set to a group shows the draft but no
- * one can post from it: posting stays in Sala.
+ * What to do with a button press. A press counts only on a message in the
+ * review chat: a button on a copy anywhere else (a forward, another group) is
+ * refused, because Telegram sends the chat the button sits in. In a private
+ * chat it must be its owner pressing; in a group (a negative id), any person in
+ * that group may press, as Nut chose (ADR 0021). Bots never count.
  */
 export function planCallback(update: TgUpdate, reviewChatId: number | null): CallbackPlan {
   const q = update.callback_query
   if (!q) return { kind: 'ignore', why: 'not a button press' }
   const match = /^([pcx]):([0-9a-f-]{36})$/i.exec(q.data ?? '')
   if (!match || !UUID_RE.test(match[2])) return { kind: 'ignore', why: 'not a review button' }
-  if (
-    reviewChatId === null ||
-    q.from.is_bot ||
-    q.from.id !== reviewChatId ||
-    !q.message ||
-    q.message.chat.id !== reviewChatId
-  ) {
+  const inReviewChat = reviewChatId !== null && q.message?.chat.id === reviewChatId
+  const privateChat = reviewChatId !== null && reviewChatId > 0
+  if (!inReviewChat || !q.message || q.from.is_bot || (privateChat && q.from.id !== reviewChatId)) {
     return { kind: 'refuse', queryId: q.id }
   }
   const action = ({ p: 'ask', c: 'confirm', x: 'cancel' } as const)[match[1].toLowerCase() as 'p' | 'c' | 'x']
+  const name = [q.from.first_name, q.from.last_name].filter(Boolean).join(' ').trim() || q.from.username || ''
   return {
     kind: 'review',
     queryId: q.id,
@@ -330,6 +337,7 @@ export function planCallback(update: TgUpdate, reviewChatId: number | null): Cal
     jobId: match[2].toLowerCase(),
     chatId: q.message.chat.id,
     messageId: q.message.message_id,
+    pressedBy: name.slice(0, 100) || null,
   }
 }
 
@@ -382,15 +390,16 @@ export function reviewButtons(
 }
 
 export const REVIEW_ASK_TOAST = 'กดยืนยันอีกครั้งเพื่อโพสต์ลงเพจ'
-export const REVIEW_REFUSED_TOAST = 'ปุ่มนี้ใช้ได้เฉพาะคนที่ตรวจร่างโพสต์'
+export const REVIEW_REFUSED_TOAST = 'ปุ่มนี้ใช้ได้เฉพาะในแชทที่บอทส่งร่างไป'
 export const REVIEW_GONE_REPLY = 'ร่างนี้โพสต์ไปแล้ว หรือถูกลบไปแล้ว ไม่ได้โพสต์ซ้ำ'
 export const REVIEW_CHANGED_REPLY =
   'ร่างนี้ถูกแก้ใน Sala หลังส่งมาให้ดู เลยยังไม่โพสต์ ให้โพสต์จาก Sala หรือกดส่งร่างมาที่ Telegram ใหม่'
 export const REVIEW_FAILED_REPLY =
   'ยืนยันแล้ว แต่ Facebook ยังไม่รับโพสต์ งานนี้ถูกเก็บไว้ว่าไม่สำเร็จ ให้ Claude ดูก่อนลองใหม่ จะได้ไม่โพสต์ซ้ำ'
 
-export function reviewPostedReply(postUrl: string | null): string {
-  return postUrl ? `✅ โพสต์ลงเพจแล้ว ${postUrl}` : '✅ โพสต์ลงเพจแล้ว'
+export function reviewPostedReply(postUrl: string | null, pressedBy: string | null = null): string {
+  const who = pressedBy ? ` โดย ${pressedBy}` : ''
+  return postUrl ? `✅ โพสต์ลงเพจแล้ว${who} ${postUrl}` : `✅ โพสต์ลงเพจแล้ว${who}`
 }
 
 /** Where to edit the draft in Sala, when the app's address is known. */

@@ -15,7 +15,8 @@
 //   TELEGRAM_GROUP_ID   the team group's chat id. Until it is set the bot only answers /start
 //                       with the chat id, so Nut can read it and set it.
 //   TELEGRAM_REVIEW_CHAT_ID  where draft Page posts go to be read: Nut's private chat with the
-//                       bot (he sends it /start to get the id). Until it is set no draft is sent.
+//                       bot, or the team group. Until it is set no draft is sent. In a group,
+//                       anyone in it can post a draft with the buttons (ADR 0021).
 //   SALA_APP_URL        optional, e.g. https://sala-weld.vercel.app: adds an "edit in Sala" button.
 // SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY are provided by the platform.
 //
@@ -413,7 +414,7 @@ async function pressed(orgId: string, plan: CallbackPlan) {
     await telegram('answerCallbackQuery', { callback_query_id: plan.queryId, text: REVIEW_REFUSED_TOAST })
     return
   }
-  const { queryId, action, jobId, chatId, messageId } = plan
+  const { queryId, action, jobId, chatId, messageId, pressedBy } = plan
 
   if (action === 'ask' || action === 'cancel') {
     const url = action === 'cancel' ? await editUrl(orgId, jobId) : null
@@ -452,7 +453,7 @@ async function pressed(orgId: string, plan: CallbackPlan) {
     console.error('telegram-intake review: fb-post', res.status, posted.error ?? '')
     return void (await say(REVIEW_FAILED_REPLY))
   }
-  await say(reviewPostedReply(posted.post_url ?? null))
+  await say(reviewPostedReply(posted.post_url ?? null, pressedBy))
 
   // The trigger in 0027 marked the room posted; tell the team, as Confirm in Sala does.
   const { data: room } = await sb

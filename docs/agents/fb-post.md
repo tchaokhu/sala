@@ -37,6 +37,19 @@ A Member confirms it in Sala, on the Incoming Room's page, which moves it to
 `pending` and runs it (docs/agents/incoming-rooms.md, ADR 0020). A Property can
 have one draft, scheduled, pending or running job at a time.
 
+## Drafts edited from Telegram (ADR 0023)
+
+Anyone in the team group can edit a draft's Thai post or English comment with
+"✏️ แก้ไข" under it: the bot asks for the new text as a reply, changes the job
+and sends the draft again. Only the newest copy's buttons work. Photos are
+changed in Sala only.
+
+When an agent changes a draft that is already in the group, it sends the draft
+again (`{"action":"review","job_id":…,"resend":true}` with a Member's session,
+or the Send to Telegram button in Sala), so the group reads what will go up.
+`image_paths` are full Storage paths (`<org_id>/<property_id>/<n>.jpg`), the
+same strings as `properties.images`; a bare file name shows no photos.
+
 ## Scheduled posts (ADR 0022)
 
 The team can schedule a draft from the Telegram group. The post then sits in

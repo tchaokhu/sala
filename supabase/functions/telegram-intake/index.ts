@@ -32,7 +32,16 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.95.0'
 import {
+  EDIT_EMPTY_REPLY,
+  EDIT_GONE_REPLY,
+  EDIT_RESEND_FAILED_REPLY,
+  EDIT_STALE_REPLY,
+  type EditField,
+  type EditReplyPlan,
   LINK_ONLY_REPLY,
+  REVIEW_EDIT_PROMPT_TOAST,
+  REVIEW_EDIT_TOAST,
+  REVIEW_OLD_COPY_TOAST,
   REVIEW_ASK_TOAST,
   REVIEW_CHANGED_REPLY,
   REVIEW_FAILED_REPLY,
@@ -51,12 +60,15 @@ import {
   bangkokToDate,
   dayButtons,
   daysFor,
+  editPromptText,
+  editedReply,
   isSchedulable,
   type PhotoToFetch,
   type StatusRow,
   type TgUpdate,
   photoPath,
   planCallback,
+  planEditReply,
   planUpdate,
   postedReply,
   reviewButtons,
@@ -258,6 +270,18 @@ async function webhook(url: URL, given: string, req: Request) {
     return json({ ok: true })
   }
 
+  // A reply to the bot's "send the new text" prompt edits a draft (ADR 0023).
+  // Any other message, including another reply to the bot, goes on as before.
+  const edit = planEditReply(update, reviewChatId())
+  if (edit) {
+    try {
+      if (await editFromReply(orgId, edit)) return json({ ok: true })
+    } catch (e) {
+      console.error('telegram-intake', update.update_id, (e as Error).message)
+      return json({ ok: true })
+    }
+  }
+
   const plan = planUpdate(update, groupId())
   try {
     if (plan.kind === 'command' && plan.command === 'start') {
@@ -381,19 +405,25 @@ async function review(userId: string | null, jobId: string, resend: boolean) {
     if (!job || !(await roleIn(userId, job.org_id))) return json({ ok: false, error: 'no such draft' }, 404)
   }
 
+  const sent = await claimAndSend(sb, chatId, jobId, resend)
+  if (!sent) return json({ ok: true, already: true })
+  return json({ ok: true })
+}
+
+/** Claim a draft and send it; false when there was nothing to claim. */
+async function claimAndSend(sb: SupabaseClient, chatId: number, jobId: string, resend: boolean): Promise<boolean> {
   const { data, error } = await sb.rpc('fb_post_job_claim_review', { p_job: jobId, p_resend: resend })
   if (error) throw new Error(`claim_review: ${error.message}`)
   const job = (data as ReviewJob[] | null)?.[0]
-  if (!job) return json({ ok: true, already: true })
-
+  if (!job) return false
   try {
     await sendReview(sb, chatId, job)
   } catch (e) {
-    // Nothing reached Nut, or only part of it: let the next call send it whole.
+    // Nothing reached the chat, or only part of it: let the next call send it whole.
     await sb.rpc('fb_post_job_release_review', { p_job: jobId })
     throw e
   }
-  return json({ ok: true })
+  return true
 }
 
 async function sendReview(sb: SupabaseClient, chatId: number, job: ReviewJob) {
@@ -423,11 +453,104 @@ async function sendReview(sb: SupabaseClient, chatId: number, job: ReviewJob) {
 
   await telegram('sendMessage', { chat_id: chatId, text: reviewPostText(property?.title ?? null, job.message) })
   const url = roomPageUrl(Deno.env.get('SALA_APP_URL') ?? null, org?.slug ?? null, room?.id ?? null)
-  await telegram('sendMessage', {
+  const sent = await telegram('sendMessage', {
     chat_id: chatId,
     text: reviewCommentText(job.comment),
     reply_markup: reviewButtons('start', job.id, url),
   })
+
+  // This copy is now the one whose buttons count (ADR 0023). The one before it,
+  // if any, loses its buttons, so nobody posts from a copy that no longer
+  // shows what will go up.
+  const { data: before } = await sb
+    .from('fb_post_jobs')
+    .select('tg_review_chat_id, tg_review_message_id')
+    .eq('id', job.id)
+    .maybeSingle()
+  await sb
+    .from('fb_post_jobs')
+    .update({ tg_review_chat_id: chatId, tg_review_message_id: sent?.message_id ?? null })
+    .eq('id', job.id)
+  if (before?.tg_review_chat_id && before?.tg_review_message_id) {
+    await telegram('editMessageReplyMarkup', {
+      chat_id: before.tg_review_chat_id,
+      message_id: before.tg_review_message_id,
+      reply_markup: { inline_keyboard: [] },
+    }).catch(() => {})
+  }
+}
+
+/**
+ * A reply to an edit prompt: change that part of the draft, then send the
+ * draft again. False when the message it answers is not a prompt, so the
+ * message is handled as any other.
+ */
+async function editFromReply(orgId: string, plan: EditReplyPlan): Promise<boolean> {
+  const sb = admin()
+  const { data, error } = await sb.rpc('fb_post_job_edit_from_review', {
+    p_org: orgId,
+    p_chat: plan.chatId,
+    p_prompt: plan.promptId,
+    p_text: plan.text,
+  })
+  if (error) throw new Error(`edit_from_review: ${error.message}`)
+  const row = (data as { outcome: string; job_id: string | null; field: EditField | null }[] | null)?.[0]
+  if (!row || !row.job_id) return false
+
+  const answer = (text: string) =>
+    telegram('sendMessage', {
+      chat_id: plan.chatId,
+      text,
+      reply_parameters: { message_id: plan.messageId, allow_sending_without_reply: true },
+    })
+  if (row.outcome !== 'edited') {
+    await answer(row.outcome === 'empty' ? EDIT_EMPTY_REPLY : row.outcome === 'stale' ? EDIT_STALE_REPLY : EDIT_GONE_REPLY)
+    return true
+  }
+
+  await answer(editedReply(row.field ?? 'message', plan.senderName))
+  try {
+    await claimAndSend(sb, plan.chatId, row.job_id, true)
+  } catch (e) {
+    console.error('telegram-intake edit resend', (e as Error).message)
+    await answer(EDIT_RESEND_FAILED_REPLY)
+  }
+  return true
+}
+
+/** Send the "reply with the new text" prompt for one part of a draft. */
+async function askForEdit(
+  sb: SupabaseClient,
+  orgId: string,
+  jobId: string,
+  field: EditField,
+  chatId: number,
+  messageId: number,
+  pressedBy: string | null,
+): Promise<boolean> {
+  const { data: job } = await sb
+    .from('fb_post_jobs')
+    .select('status, message, comment')
+    .eq('id', jobId)
+    .eq('org_id', orgId)
+    .maybeSingle()
+  if (!job || job.status !== 'draft') return false
+  const prompt = await telegram('sendMessage', {
+    chat_id: chatId,
+    text: editPromptText(field, field === 'message' ? job.message : job.comment, pressedBy),
+    parse_mode: 'HTML',
+    reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
+    reply_markup: { force_reply: true, input_field_placeholder: 'วางข้อความใหม่ทั้งข้อความ' },
+  })
+  // The newest prompt is the one a reply counts to; an older one is forgotten.
+  const { error } = await sb
+    .from('fb_post_jobs')
+    .update({ tg_edit_chat_id: chatId, tg_edit_message_id: prompt.message_id, tg_edit_field: field, tg_edit_asked_at: new Date().toISOString() })
+    .eq('id', jobId)
+    .eq('org_id', orgId)
+    .eq('status', 'draft')
+  if (error) throw new Error(`edit prompt: ${error.message}`)
+  return true
 }
 
 /** A press of one of the review buttons. */
@@ -452,7 +575,29 @@ async function pressed(orgId: string, plan: CallbackPlan) {
       reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
     })
 
+  // Only the newest copy of a draft takes presses (ADR 0023). A copy sent
+  // before the draft was edited or sent again says what no longer goes up.
+  // The unschedule button sits on its own reply, not on a copy.
+  if (action !== 'unschedule') {
+    const { data: current } = await admin()
+      .from('fb_post_jobs')
+      .select('tg_review_chat_id, tg_review_message_id')
+      .eq('id', jobId)
+      .eq('org_id', orgId)
+      .maybeSingle()
+    if (current?.tg_review_message_id && (current.tg_review_chat_id !== chatId || current.tg_review_message_id !== messageId)) {
+      return void (await buttons({ inline_keyboard: [] }, REVIEW_OLD_COPY_TOAST))
+    }
+  }
+
   // Moving between the buttons changes nothing in Sala.
+  if (action === 'edit') return void (await buttons(reviewButtons('editing', jobId, null), REVIEW_EDIT_TOAST))
+  if (action === 'editPost' || action === 'editComment') {
+    const field: EditField = action === 'editPost' ? 'message' : 'comment'
+    const asked = await askForEdit(admin(), orgId, jobId, field, chatId, messageId, pressedBy)
+    if (!asked) return void (await buttons({ inline_keyboard: [] }, EDIT_GONE_REPLY))
+    return void (await buttons(reviewButtons('start', jobId, await editUrl(orgId, jobId)), REVIEW_EDIT_PROMPT_TOAST))
+  }
   if (action === 'ask') return void (await buttons(reviewButtons('asking', jobId, null), REVIEW_ASK_TOAST))
   if (action === 'cancel') return void (await buttons(reviewButtons('start', jobId, await editUrl(orgId, jobId))))
   if (action === 'when') return void (await buttons(dayButtons(jobId, now), SCHEDULE_PICK_DAY_TOAST))

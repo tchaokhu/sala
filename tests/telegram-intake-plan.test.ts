@@ -12,7 +12,11 @@ import {
   photoPath,
   pickPhoto,
   planCallback,
+  planEditReply,
   planUpdate,
+  editPromptText,
+  editedReply,
+  escapeHtml,
   bangkokDay,
   bangkokLabel,
   bangkokToDate,
@@ -256,7 +260,7 @@ describe('draft review (ADR 0021)', () => {
 
   it('asks once more before posting', () => {
     const start = reviewButtons('start', JOB, 'https://sala.example/o/ck/incoming/r1')
-    expect(start.inline_keyboard[0].map(b => b.text)).toEqual(['โพสต์ลงเพจ', 'แก้ใน Sala'])
+    expect(start.inline_keyboard.map(r => r.map(b => b.text))).toEqual([['โพสต์ลงเพจ', '✏️ แก้ไข'], ['แก้ใน Sala']])
     expect(start.inline_keyboard[0][0].callback_data).toBe(reviewButtonData('ask', JOB))
     const asking = reviewButtons('asking', JOB, null)
     expect(asking.inline_keyboard.flat().map(b => b.callback_data)).toEqual([
@@ -264,7 +268,7 @@ describe('draft review (ADR 0021)', () => {
       reviewButtonData('when', JOB),
       reviewButtonData('cancel', JOB),
     ])
-    expect(reviewButtons('start', JOB, null).inline_keyboard[0]).toHaveLength(1)
+    expect(reviewButtons('start', JOB, null).inline_keyboard).toHaveLength(1)
   })
 
   it('shows the photos the Property still lists, in the job\'s order, ten at most', () => {
@@ -376,5 +380,89 @@ describe('scheduling a Page post (ADR 0022)', () => {
     expect(scheduledReply(bangkokToDate('202612271800')!, 'Dear')).toMatch(/^⏰ ตั้งเวลาโพสต์ลงเพจ อา\. 27 ธ\.ค\. 18:00 แล้ว โดย Dear\n.*Meta Business Suite/)
     expect(scheduledPostedReply('https://fb.example/p/1', 'Dear')).toBe('✅ โพสต์ลงเพจตามเวลาแล้ว (ตั้งเวลาโดย Dear) https://fb.example/p/1')
     expect(scheduledPostedReply(null, null)).toBe('✅ โพสต์ลงเพจตามเวลาแล้ว')
+  })
+})
+
+describe('editing a draft from Telegram (ADR 0023)', () => {
+  const JOB = '3fb578a4-1cb3-492b-9db3-6ea81521fe38'
+  const BOT = 8000001
+  const reply = (over: Partial<TgMessage> = {}, chat = GROUP) =>
+    planEditReply(
+      {
+        update_id: 3,
+        message: {
+          message_id: 71,
+          chat: { id: chat, type: chat > 0 ? 'private' : 'supergroup' },
+          from: { id: 42, first_name: 'Dear' },
+          text: 'ให้เช่า 8,000 บาท',
+          reply_to_message: { message_id: 70, from: { id: BOT, is_bot: true } },
+          ...over,
+        },
+      },
+      GROUP,
+    )
+
+  it('offers แก้ไข beside โพสต์ลงเพจ, then asks which part', () => {
+    const start = reviewButtons('start', JOB, null)
+    expect(start.inline_keyboard[0][1]).toEqual({ text: '✏️ แก้ไข', callback_data: reviewButtonData('edit', JOB) })
+    const editing = reviewButtons('editing', JOB, null)
+    expect(editing.inline_keyboard.flat().map(b => b.callback_data)).toEqual([
+      reviewButtonData('editPost', JOB),
+      reviewButtonData('editComment', JOB),
+      reviewButtonData('cancel', JOB),
+    ])
+  })
+
+  it('reads the three edit buttons from anyone in the group', () => {
+    const press = (data: string) =>
+      planCallback(
+        { update_id: 9, callback_query: { id: 'q3', from: { id: 42, first_name: 'Dear' }, data, message: { message_id: 60, chat: { id: GROUP, type: 'supergroup' } } } },
+        GROUP,
+      )
+    expect(press(reviewButtonData('edit', JOB))).toMatchObject({ kind: 'review', action: 'edit', jobId: JOB })
+    expect(press(reviewButtonData('editPost', JOB))).toMatchObject({ kind: 'review', action: 'editPost', pressedBy: 'Dear' })
+    expect(press(reviewButtonData('editComment', JOB))).toMatchObject({ kind: 'review', action: 'editComment' })
+  })
+
+  it('takes a person\'s reply to a bot message in the review chat as a possible edit', () => {
+    expect(reply()).toEqual({ chatId: GROUP, messageId: 71, promptId: 70, text: 'ให้เช่า 8,000 บาท', senderName: 'Dear' })
+  })
+
+  it('leaves everything else to the usual handling', () => {
+    expect(reply({ reply_to_message: undefined })).toBeNull()
+    expect(reply({ reply_to_message: { message_id: 70, from: { id: 42 } } })).toBeNull()
+    expect(reply({ from: { id: 43, is_bot: true } })).toBeNull()
+    expect(reply({ text: '   ' })).toBeNull()
+    expect(reply({}, -1009999999999)).toBeNull()
+    expect(planEditReply({ update_id: 3 }, GROUP)).toBeNull()
+    expect(planEditReply({ update_id: 3, message: { message_id: 1, chat: { id: GROUP, type: 'supergroup' }, from: { id: 42 }, text: 'x', reply_to_message: { message_id: 2, from: { id: BOT, is_bot: true } } } }, null)).toBeNull()
+  })
+
+  it('in a private review chat, takes only its owner\'s reply', () => {
+    const NUT = 777001
+    const own = planEditReply(
+      { update_id: 3, message: { message_id: 5, chat: { id: NUT, type: 'private' }, from: { id: NUT }, text: 'ใหม่', reply_to_message: { message_id: 4, from: { id: BOT, is_bot: true } } } },
+      NUT,
+    )
+    expect(own).toMatchObject({ promptId: 4, text: 'ใหม่' })
+  })
+
+  it('shows the current text in a box that copies, escaped for HTML', () => {
+    const p = editPromptText('message', 'ราคา <8,000> & ต่อรองได้', 'Dear')
+    expect(p).toContain('แก้โพสต์ไทย (Dear)')
+    expect(p).toContain('<pre>ราคา &lt;8,000&gt; &amp; ต่อรองได้</pre>')
+    expect(editPromptText('comment', null, null)).toContain('ยังไม่มีข้อความ')
+    expect(escapeHtml('a<b>&c')).toBe('a&lt;b&gt;&amp;c')
+  })
+
+  it('fits a long text into one message without breaking the HTML', () => {
+    const p = editPromptText('message', '&'.repeat(5000), null)
+    expect(p.length).toBeLessThanOrEqual(4096)
+    expect(p).toMatch(/<pre>(&amp;)+\n…\(ยาวเกิน คัดลอกจากร่างด้านบนแทน\)<\/pre>$/)
+  })
+
+  it('says what was edited, by whom, and that the old copy\'s buttons are off', () => {
+    expect(editedReply('comment', 'Dear')).toBe('✏️ แก้คอมเมนต์ภาษาอังกฤษแล้ว โดย Dear ส่งร่างฉบับใหม่ไว้ด้านล่าง ปุ่มใต้ฉบับเก่าใช้ไม่ได้แล้ว')
+    expect(editedReply('message', null)).toContain('แก้โพสต์ไทยแล้ว ส่งร่างฉบับใหม่')
   })
 })

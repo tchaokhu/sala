@@ -32,6 +32,8 @@ export interface TgMessage {
   caption_entities?: TgEntity[]
   photo?: TgPhotoSize[]
   document?: { file_id: string; mime_type?: string; file_size?: number }
+  /** The message this one answers, when it is a reply. Only who sent it and its id are read. */
+  reply_to_message?: { message_id: number; from?: { id: number; is_bot?: boolean } }
 }
 export interface TgCallbackQuery {
   id: string
@@ -290,12 +292,15 @@ const MAX_TEXT = 4096
 /** Telegram's limit for one album, and the Page's for one post. */
 export const MAX_REVIEW_PHOTOS = 10
 
-export type ReviewAction = 'ask' | 'confirm' | 'cancel' | 'when' | 'unschedule'
+export type ReviewAction = 'ask' | 'confirm' | 'cancel' | 'when' | 'unschedule' | 'edit' | 'editPost' | 'editComment'
 export type ScheduleAction = 'day' | 'slot' | 'schedule'
-const ACTION_CODE: Record<ReviewAction, string> = { ask: 'p', confirm: 'c', cancel: 'x', when: 't', unschedule: 'u' }
+const ACTION_CODE: Record<ReviewAction, string> = {
+  ask: 'p', confirm: 'c', cancel: 'x', when: 't', unschedule: 'u', edit: 'e', editPost: 'm', editComment: 'n',
+}
 const SCHEDULE_CODE: Record<ScheduleAction, string> = { day: 'd', slot: 's', schedule: 'k' }
 const CODE_ACTION: Record<string, ReviewAction | ScheduleAction> = {
   p: 'ask', c: 'confirm', x: 'cancel', t: 'when', u: 'unschedule', d: 'day', s: 'slot', k: 'schedule',
+  e: 'edit', m: 'editPost', n: 'editComment',
 }
 
 /** A button's data: one letter and the job id, well inside Telegram's 64 bytes. */
@@ -327,7 +332,7 @@ export type CallbackPlan =
       pressedBy: string | null
     }
 
-const PLAIN_BUTTON = /^([pcxtu]):([0-9a-f-]{36})$/i
+const PLAIN_BUTTON = /^([pcxtuemn]):([0-9a-f-]{36})$/i
 const TIMED_BUTTON = /^([dsk]):(\d{8}|\d{12}):([0-9a-f-]{36})$/i
 
 /**
@@ -524,11 +529,22 @@ export interface InlineButton {
 
 /** The buttons under the comment, at each step of a press. */
 export function reviewButtons(
-  step: 'start' | 'asking',
+  step: 'start' | 'asking' | 'editing',
   jobId: string,
   roomUrl: string | null,
 ): { inline_keyboard: InlineButton[][] } {
-  const edit = roomUrl ? [{ text: 'แก้ใน Sala', url: roomUrl }] : []
+  const inSala = roomUrl ? [[{ text: 'แก้ใน Sala', url: roomUrl }]] : []
+  if (step === 'editing') {
+    return {
+      inline_keyboard: [
+        [
+          { text: 'แก้โพสต์ไทย', callback_data: reviewButtonData('editPost', jobId) },
+          { text: 'แก้คอมเมนต์อังกฤษ', callback_data: reviewButtonData('editComment', jobId) },
+        ],
+        [{ text: '« ย้อนกลับ', callback_data: reviewButtonData('cancel', jobId) }],
+      ],
+    }
+  }
   if (step === 'asking') {
     return {
       inline_keyboard: [
@@ -540,7 +556,15 @@ export function reviewButtons(
       ],
     }
   }
-  return { inline_keyboard: [[{ text: 'โพสต์ลงเพจ', callback_data: reviewButtonData('ask', jobId) }, ...edit]] }
+  return {
+    inline_keyboard: [
+      [
+        { text: 'โพสต์ลงเพจ', callback_data: reviewButtonData('ask', jobId) },
+        { text: '✏️ แก้ไข', callback_data: reviewButtonData('edit', jobId) },
+      ],
+      ...inSala,
+    ],
+  }
 }
 
 export const REVIEW_ASK_TOAST = 'โพสต์เลย หรือตั้งเวลาโพสต์'
@@ -567,3 +591,86 @@ export function roomPageUrl(appUrl: string | null, slug: string | null, roomId: 
     return null
   }
 }
+
+// --- Editing a draft from Telegram (ADR 0023) ---------------------------------
+//
+// "แก้ไข" asks which part. The bot then sends the current text in a box that
+// copies with a tap, and asks for a reply to that message with the whole new
+// text. The reply replaces that part of the draft, the draft is sent again,
+// and the old copy loses its buttons. Only a reply to the draft's newest
+// prompt counts (0030), once.
+
+export type EditField = 'message' | 'comment'
+
+/** Escape for Telegram's HTML parse mode, which knows only these three. */
+export function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/**
+ * The prompt: what to do, then the current text in a <pre> box, which Telegram
+ * copies with a tap. A text too long for one message is cut in the box, and the
+ * prompt says to copy it from the draft above instead.
+ */
+export function editPromptText(field: EditField, current: string | null, pressedBy: string | null): string {
+  const what = field === 'message' ? 'โพสต์ไทย' : 'คอมเมนต์ภาษาอังกฤษ'
+  const who = pressedBy ? ` (${escapeHtml(pressedBy)})` : ''
+  const head =
+    `✏️ แก้${what}${who}\n` +
+    `แตะกรอบด้านล่างเพื่อคัดลอก แก้ให้เรียบร้อย แล้วกด "ตอบกลับ" (Reply) ข้อความนี้ด้วย${what}ฉบับใหม่ทั้งข้อความ\n` +
+    `บอทจะส่งร่างฉบับใหม่ให้ดูก่อน ยังไม่โพสต์จนกว่าจะกดโพสต์ลงเพจ\n\n`
+  const body = (current ?? '').trim()
+  if (!body) return head + '(ตอนนี้ยังไม่มีข้อความ)'
+  const room = MAX_TEXT - head.length - '<pre></pre>'.length
+  let escaped = escapeHtml(body)
+  if (escaped.length > room) {
+    const cut = '\n…(ยาวเกิน คัดลอกจากร่างด้านบนแทน)'
+    // Cut the text, never an entity, so Telegram can still read the HTML.
+    let keep = room - cut.length
+    while (keep > 0 && escapeHtml(body.slice(0, keep)).length > room - cut.length) keep -= 50
+    escaped = escapeHtml(body.slice(0, Math.max(0, keep))) + cut
+  }
+  return `${head}<pre>${escaped}</pre>`
+}
+
+export interface EditReplyPlan {
+  chatId: number
+  messageId: number
+  /** The bot's prompt this message answers. */
+  promptId: number
+  text: string
+  senderName: string | null
+}
+
+/**
+ * A message that may be the new text for a draft: a reply, in the review chat,
+ * by a person, to a message the bot sent, with text in it. Whether that bot
+ * message really is an edit prompt is for the database to say; when it is not,
+ * the message is handled as any other.
+ */
+export function planEditReply(update: TgUpdate, reviewChatId: number | null): EditReplyPlan | null {
+  const m = update.message
+  if (!m || reviewChatId === null || m.chat.id !== reviewChatId) return null
+  if (!m.from || m.from.is_bot) return null
+  if (reviewChatId > 0 && m.from.id !== reviewChatId) return null
+  const to = m.reply_to_message
+  if (!to || !to.from?.is_bot) return null
+  const text = (m.text ?? m.caption ?? '').trim()
+  if (!text) return null
+  return { chatId: m.chat.id, messageId: m.message_id, promptId: to.message_id, text, senderName: senderName(m.from) }
+}
+
+export function editedReply(field: EditField, by: string | null): string {
+  const what = field === 'message' ? 'โพสต์ไทย' : 'คอมเมนต์ภาษาอังกฤษ'
+  return `✏️ แก้${what}แล้ว${by ? ` โดย ${by}` : ''} ส่งร่างฉบับใหม่ไว้ด้านล่าง ปุ่มใต้ฉบับเก่าใช้ไม่ได้แล้ว`
+}
+
+export const REVIEW_EDIT_TOAST = 'เลือกส่วนที่จะแก้'
+export const REVIEW_EDIT_PROMPT_TOAST = 'ตอบกลับข้อความของบอทด้วยข้อความใหม่'
+export const REVIEW_OLD_COPY_TOAST = 'ร่างนี้มีฉบับใหม่กว่าแล้ว ใช้ปุ่มใต้ฉบับล่าสุด'
+export const EDIT_EMPTY_REPLY =
+  'ยังไม่ได้แก้ เพราะข้อความว่าง หรือยาวเกินที่ Facebook รับ ตอบกลับข้อความของบอทด้านบนอีกครั้งได้'
+export const EDIT_STALE_REPLY = 'คำขอแก้นี้เก่าเกิน 1 วันแล้ว ยังไม่ได้แก้ กด ✏️ แก้ไข ใต้ร่างอีกครั้ง'
+export const EDIT_GONE_REPLY = 'ร่างนี้โพสต์ ตั้งเวลา หรือถูกลบไปแล้ว เลยแก้จากที่นี่ไม่ได้'
+export const EDIT_RESEND_FAILED_REPLY =
+  'แก้ร่างใน Sala แล้ว แต่ส่งฉบับใหม่เข้ามาไม่สำเร็จ กดส่งร่างมาที่ Telegram จาก Sala อีกครั้งได้'

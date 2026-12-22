@@ -17,7 +17,7 @@ export function isIncomingStatus(value: unknown): value is IncomingStatus {
 /** The board's columns, left to right, in the order a room moves. */
 export const BOARD_COLUMNS: { status: IncomingStatus; label: string; note: string }[] = [
   { status: 'received', label: 'Received', note: 'Waiting for Claude to read' },
-  { status: 'needs_chrome', label: 'Waiting for Chrome', note: 'Only a Facebook link came' },
+  { status: 'needs_chrome', label: 'Waiting for Chrome', note: 'A Facebook link that needs signing in to read' },
   { status: 'to_approve', label: 'To approve', note: 'Read and matched, waiting for you' },
   { status: 'approved', label: 'To post', note: 'A Property now, waiting for its Page post' },
   { status: 'posted', label: 'Posted', note: 'On the Page, the team was told' },
@@ -113,6 +113,8 @@ export interface IncomingCard {
   hasDraft: boolean
   /** Only for `approved`: when the post is scheduled to go up (ADR 0022), or null. */
   scheduledAt: string | null
+  /** Made a Property by Claude without a Member's approval (ADR 0024): decided, but by nobody signed in. */
+  addedByClaude: boolean
 }
 
 /** How many of each the board reads. Open rooms are few and all shown; the
@@ -121,7 +123,7 @@ export const OPEN_LIMIT = 200
 export const DONE_LIMIT = 30
 
 const CARD_COLUMNS =
-  'id, status, text, parsed, tg_sender_name, image_paths, last_message_at, match_kind, closed_reason, post_url, property_id'
+  'id, status, text, parsed, tg_sender_name, image_paths, last_message_at, match_kind, closed_reason, post_url, property_id, decided_at, decided_by'
 
 type CardRow = {
   id: string
@@ -135,6 +137,8 @@ type CardRow = {
   closed_reason: string | null
   post_url: string | null
   property_id: string | null
+  decided_at: string | null
+  decided_by: string | null
 }
 
 /** The board: every open room, and the latest posted and closed ones. */
@@ -198,6 +202,7 @@ export async function listIncomingRooms(orgId: string): Promise<{ cards: Incomin
       postUrl: r.post_url,
       propertyId: r.property_id,
       hasDraft: r.property_id ? drafted.has(r.property_id) : false,
+      addedByClaude: (r.status === 'approved' || r.status === 'posted') && r.decided_at !== null && r.decided_by === null,
       scheduledAt: r.property_id ? (scheduled.get(r.property_id) ?? null) : null,
     })),
     capped: (open.data?.length ?? 0) === OPEN_LIMIT,

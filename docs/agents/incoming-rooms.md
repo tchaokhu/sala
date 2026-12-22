@@ -1,12 +1,19 @@
 # Reading Incoming Rooms
 
-How a routine prepares the rooms the team sends in, so a Member only has to
-check them on the "Incoming rooms" page (ADR 0020). The routine never creates a
-Property, never closes a room and never publishes a post: those are a Member's.
+How a routine prepares the rooms the team sends in (ADR 0020). Since ADR 0024
+it takes a clear new room all the way to a draft Page post without waiting for
+a Member: it adds the Property, makes the cover, writes the post and sends it to
+the team group. It never closes a room and never publishes a post: the post
+goes up only when someone presses its button in the group.
 
 ## Each run
 
-1. Read the rooms waiting to be read:
+1. Read the rooms waiting to be read. A room whose only content is a Facebook
+   link is here too when the bot found the post open to the public (ADR 0024);
+   read that post in the cloud browser, without signing in, and take its text
+   and photos as if the team had sent them. Import the photos with
+   `photo_jobs` and `import-photos` (the fb-intake skill, step 4.3). If the
+   page asks to sign in after all, put the room back in `needs_chrome`.
 
    ```sql
    select id, text, links, image_paths, tg_sender_name, created_at
@@ -30,7 +37,31 @@ Property, never closes a room and never publishes a post: those are a Member's.
    - `maybe`: close enough that a person should look (`match_property_id`,
      and `match_note` saying what matched).
 
-4. Move it on: `status = 'to_approve'`.
+4. Decide who takes it from here.
+
+   Claude adds it itself (ADR 0024) only when all of these hold:
+   - `match_kind = 'new'`;
+   - the Building is in Sala, or its name is clear enough to add one (with no
+     invented facilities or nearby places);
+   - the price, the size and the bedrooms are in what was sent;
+   - there are at least three photos of the room.
+
+   Then add the Property with the same fields the approve form fills (title,
+   Building, price, size, bed and bath, floor, owner, photos copied from the
+   room, `source_url` the first link), and mark the room decided by nobody,
+   which the board shows as "Added by Claude":
+
+   ```sql
+   update incoming_rooms
+      set parsed = '<json>'::jsonb, match_kind = 'new', status = 'approved',
+          property_id = '<property id>', decided_at = now(), decided_by = null
+    where id = '<room id>' and status in ('received', 'to_approve');
+   ```
+
+   Go straight on to the cover (cozy-keys-room-cover, steps 2 to 5, without
+   waiting for a "ยืนยัน") and the draft below.
+
+   Otherwise it waits for a Member: `status = 'to_approve'`.
 
    ```sql
    update incoming_rooms
@@ -39,13 +70,15 @@ Property, never closes a room and never publishes a post: those are a Member's.
     where id = '<room id>' and status = 'received';
    ```
 
-Rooms in `needs_chrome` are only a Facebook link. They wait for the fb-intake
-skill in Chrome, which reads the post and fills the same fields.
+Rooms in `needs_chrome` are only a Facebook link to a post that does not open
+without signing in, usually a closed group. A scheduled routine cannot use
+Chrome, so they wait for the fb-intake skill in a session where Nut's Chrome is
+on, or for the team to send the details and photos.
 
 ## Drafting the Page post
 
-For each room a Member approved (`status = 'approved'`) whose Property has no
-open job, write the post as a draft. `image_paths` are entries of the
+For each room in `status = 'approved'`, approved by a Member or added by
+Claude, whose Property has no open job, write the post as a draft. `image_paths` are entries of the
 Property's `images`, cover first, at most ten.
 
 ```sql

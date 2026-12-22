@@ -265,7 +265,44 @@ export function statusReply(rows: StatusRow[]): string {
 }
 
 export const LINK_ONLY_REPLY =
-  'ได้ลิงก์แล้วครับ ห้องนี้ต้องรอเปิดอ่านใน Chrome ถ้าส่งรายละเอียดกับรูปมาด้วย จะขึ้นบอร์ดได้เร็วกว่า'
+  'ได้ลิงก์แล้วครับ โพสต์นี้เปิดอ่านจากระบบไม่ได้ (น่าจะเป็นกลุ่มปิด) ต้องรอเปิดอ่านใน Chrome ถ้าส่งรายละเอียดกับรูปมาด้วย จะขึ้นบอร์ดได้เร็วกว่า'
+
+/** A Facebook link anyone can open: Claude reads it and drafts the Page post without waiting (ADR 0024). */
+export const PUBLIC_LINK_REPLY =
+  'ได้ลิงก์แล้วครับ โพสต์นี้เปิดอ่านได้ ไม่ต้องรอ Chrome Claude จะอ่านแล้วส่งร่างโพสต์เพจมาที่กลุ่มนี้ให้ตรวจก่อนโพสต์'
+
+// --- Reading a Facebook link from the server (ADR 0024) ------------------------
+//
+// A post in a public group opens without signing in, so it can be read from
+// the cloud. One in a closed group shows Facebook's sign-in page instead. The
+// bot asks Facebook once, when the link arrives, and only to tell the two
+// apart: the room goes to "received" (Claude reads it now) or "needs_chrome".
+
+/** How many redirects to follow from a share link to the post. */
+export const FB_MAX_HOPS = 4
+
+/** The content of one <meta property="..."> tag, or null. */
+function metaContent(html: string, property: string): string | null {
+  const re = new RegExp(`<meta[^>]+(?:property|name)=["']${property.replace(/[:.]/g, '\\$&')}["'][^>]*>`, 'i')
+  const tag = re.exec(html)?.[0]
+  if (!tag) return null
+  const m = /content="([^"]*)"|content='([^']*)'/i.exec(tag)
+  return m ? (m[1] ?? m[2]) : null
+}
+
+/**
+ * Whether a Facebook page, as the server got it without signing in, shows a
+ * post: it names the post's own address and carries the post's text. The
+ * sign-in page carries neither.
+ */
+export function fbPostIsPublic(html: string): boolean {
+  const url = metaContent(html, 'og:url') ?? ''
+  const text = metaContent(html, 'og:description') ?? ''
+  if (!/^https:\/\/(?:www\.|m\.)?facebook\.com\//i.test(url)) return false
+  if (/\/(?:login|checkpoint|recover)\b/i.test(url)) return false
+  const isPost = /\/(?:posts|permalink)\/\d+|permalink\.php|story_fbid=|\/photo|\/videos?\//i.test(url)
+  return isPost && text.trim().length >= 20
+}
 
 export function postedReply(postUrl: string): string {
   return `ห้องนี้ขึ้นเพจแล้วครับ ${postUrl}`

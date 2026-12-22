@@ -38,7 +38,9 @@ import {
   EDIT_STALE_REPLY,
   type EditField,
   type EditReplyPlan,
+  FB_MAX_HOPS,
   LINK_ONLY_REPLY,
+  PUBLIC_LINK_REPLY,
   REVIEW_EDIT_PROMPT_TOAST,
   REVIEW_EDIT_TOAST,
   REVIEW_OLD_COPY_TOAST,
@@ -62,6 +64,8 @@ import {
   daysFor,
   editPromptText,
   editedReply,
+  fbPostIsPublic,
+  isFacebookLink,
   isSchedulable,
   type PhotoToFetch,
   type StatusRow,
@@ -317,8 +321,50 @@ async function status(orgId: string, chatId: number, senderId: number | null, me
   })
 }
 
+/**
+ * Whether a Facebook link opens without signing in (ADR 0024). Asks Facebook
+ * once, following share-link redirects only while they stay on Facebook, and
+ * reads no more than the page's head. Any failure counts as "no": the room
+ * then waits for Chrome, as before.
+ */
+async function readableWithoutSignIn(link: string): Promise<boolean> {
+  let url = link
+  for (let hop = 0; hop < FB_MAX_HOPS; hop++) {
+    if (!isFacebookLink(url) || !url.startsWith('https://')) return false
+    const res = await fetch(url, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
+      headers: { 'Accept-Language': 'th,en;q=0.8' },
+    })
+    if (res.status >= 300 && res.status < 400) {
+      const next = res.headers.get('location')
+      await res.body?.cancel()
+      if (!next) return false
+      url = new URL(next, url).toString()
+      continue
+    }
+    if (!res.ok) {
+      await res.body?.cancel()
+      return false
+    }
+    return fbPostIsPublic((await res.text()).slice(0, 800_000))
+  }
+  return false
+}
+
 async function takeRoom(orgId: string, plan: Extract<ReturnType<typeof planUpdate>, { kind: 'room' }>) {
   const sb = admin()
+  // A bare Facebook link waits for Chrome only when the post is closed to the
+  // public. One anyone can open is read in the cloud, so it goes to Claude now.
+  let linkOnly = plan.linkOnly
+  let publicLink = false
+  if (linkOnly && plan.links[0]) {
+    publicLink = await readableWithoutSignIn(plan.links[0]).catch(e => {
+      console.error('telegram-intake fb check', (e as Error).message)
+      return false
+    })
+    if (publicLink) linkOnly = false
+  }
   const { data, error } = await sb.rpc('incoming_room_take_message', {
     p_org: orgId,
     p_chat: plan.chatId,
@@ -328,7 +374,7 @@ async function takeRoom(orgId: string, plan: Extract<ReturnType<typeof planUpdat
     p_media_group: plan.mediaGroup,
     p_text: plan.text,
     p_links: plan.links,
-    p_link_only: plan.linkOnly,
+    p_link_only: linkOnly,
   })
   if (error) throw new Error(`take_message: ${error.message}`)
   const row = (data as { room_id: string; created: boolean; repeated: boolean }[])[0]
@@ -340,7 +386,7 @@ async function takeRoom(orgId: string, plan: Extract<ReturnType<typeof planUpdat
     if (plan.linkOnly) {
       await telegram('sendMessage', {
         chat_id: plan.chatId,
-        text: LINK_ONLY_REPLY,
+        text: publicLink ? PUBLIC_LINK_REPLY : LINK_ONLY_REPLY,
         reply_parameters: { message_id: plan.messageId, allow_sending_without_reply: true },
       })
     } else {

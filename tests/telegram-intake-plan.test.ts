@@ -17,6 +17,7 @@ import {
   editPromptText,
   editedReply,
   escapeHtml,
+  fbPostIsPublic,
   bangkokDay,
   bangkokLabel,
   bangkokToDate,
@@ -464,5 +465,35 @@ describe('editing a draft from Telegram (ADR 0023)', () => {
   it('says what was edited, by whom, and that the old copy\'s buttons are off', () => {
     expect(editedReply('comment', 'Dear')).toBe('✏️ แก้คอมเมนต์ภาษาอังกฤษแล้ว โดย Dear ส่งร่างฉบับใหม่ไว้ด้านล่าง ปุ่มใต้ฉบับเก่าใช้ไม่ได้แล้ว')
     expect(editedReply('message', null)).toContain('แก้โพสต์ไทยแล้ว ส่งร่างฉบับใหม่')
+  })
+})
+
+describe('telling a public Facebook post from a closed one (ADR 0024)', () => {
+  // The head of a public group post as Facebook sends it to a server that is not signed in.
+  const publicPost = [
+    '<html><head><title>Cheap Condo Sriracha | ปล่อยเช่า ดี คอนโด บลิซ | Facebook</title>',
+    '<meta property="og:type" content="video.other" />',
+    '<meta property="og:title" content="&#x1f381; &#xe1b;&#xe25;&#xe48;&#xe2d;&#xe22;&#xe40;&#xe0a;&#xe48;&#xe32; | Facebook" />',
+    '<meta property="og:description" content="&#xe1b;&#xe25;&#xe48;&#xe2d;&#xe22;&#xe40;&#xe0a;&#xe48;&#xe32; &#xe14;&#xe35; &#xe04;&#xe2d;&#xe19;&#xe42;&#xe14; ห้องขนาด 24.7 ค่าเช่า 8,000..." />',
+    '<meta property="og:url" content="https://www.facebook.com/groups/451332015067863/posts/3429774167223618/" />',
+    '</head><body>…</body></html>',
+  ].join('\n')
+
+  it('sees a post anyone can open', () => {
+    expect(fbPostIsPublic(publicPost)).toBe(true)
+    expect(fbPostIsPublic(publicPost.replace('/groups/451332015067863/posts/3429774167223618/', '/permalink.php?story_fbid=1&id=2'))).toBe(true)
+    expect(fbPostIsPublic(publicPost.replace(/property="og:url" content="[^"]*"/, "property='og:url' content='https://m.facebook.com/groups/1/permalink/2/'"))).toBe(true)
+  })
+
+  it('sees the sign-in page of a closed group as not public', () => {
+    const signIn = '<meta property="og:url" content="https://www.facebook.com/login/" /><meta property="og:title" content="Log in to Facebook" />'
+    expect(fbPostIsPublic(signIn)).toBe(false)
+    expect(fbPostIsPublic('<html><head><title>Facebook</title></head></html>')).toBe(false)
+  })
+
+  it('needs the post\'s own text, and an address on Facebook', () => {
+    expect(fbPostIsPublic(publicPost.replace(/property="og:description" content="[^"]*"/, 'property="og:description" content=""'))).toBe(false)
+    expect(fbPostIsPublic(publicPost.replace('https://www.facebook.com/groups', 'https://evil.example/groups'))).toBe(false)
+    expect(fbPostIsPublic(publicPost.replace('/groups/451332015067863/posts/3429774167223618/', '/groups/451332015067863/'))).toBe(false)
   })
 })
